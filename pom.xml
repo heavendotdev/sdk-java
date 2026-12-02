@@ -6,7 +6,7 @@
 
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
   <packaging>jar</packaging>
 
   <name>Heaven Java SDK</name>
@@ -137,8 +137,13 @@
             <version>0.12.0</version>
             <extensions>true</extensions>
             <configuration>
-              <!-- Build a signed bundle for upload through the Central Portal. -->
-              <skipUpload>true</skipUpload>
+              <!-- Upload the signed bundle to the Central Portal (the
+                   server "central" in Maven's settings holds the Portal's
+                   user token), publish it once it validates, and wait
+                   until Central serves it. -->
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
             </configuration>
           </plugin>
         </plugins>

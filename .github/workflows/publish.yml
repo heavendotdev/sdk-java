@@ -1,0 +1,57 @@
+# Publishes this SDK when main holds a version Maven Central lacks, then
+# tags it vVERSION. Main is a copy of the SDK as heaven.dev runs it, which
+# Heaven pushes once production runs it; its tests passed before it merged.
+# Its source and this file are kept in Heaven's own repository: a change
+# made here is replaced by the next copy.
+name: publish
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write # the tag
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - id: version
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          version=$(python3 -c 'import re; print(re.search(r"<artifactId>heaven-sdk</artifactId>\s*<version>([^<]+)</version>", open("pom.xml").read())[1])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          auth=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          if curl -sf -H "Authorization: Bearer $auth" \
+              "https://central.sonatype.com/api/v1/publisher/published?namespace=dev.heaven&name=heaven-sdk&version=$version" |
+              grep -q '"published": *true'; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.published != 'true'
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: mvn -B -ntp -Prelease -DskipTests deploy
+      - name: Tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$(git ls-remote --tags origin "refs/tags/v$VERSION")" ]; then
+            git tag "v$VERSION"
+            git push origin "v$VERSION"
+          fi
