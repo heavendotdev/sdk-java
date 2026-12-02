@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "data": {
+    "commands": [
+      {
+        "name": "view",
+        "aliases": [
+          "ls"
+        ],
+        "route": {
+          "method": "GET",
+          "path": "/v1/computer/"
+        },
+        "flags": []
+      },
+      {
+        "name": "create",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/create"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "delete",
+        "aliases": [
+          "rm"
+        ],
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/delete"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "exec",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/exec"
+        },
+        "flags": []
+      },
+      {
+        "name": "operation view",
+        "route": {
+          "method": "GET",
+          "path": "/v1/operation/"
+        },
+        "flags": []
+      },
+      {
+        "name": "command view",
+        "route": {
+          "method": "GET",
+          "path": "/v1/command/"
+        },
+        "flags": []
+      },
+      {
+        "name": "restart",
+        "route": {
+          "method": "POST",
+          "path": "/v1/computer/modify",
+          "action": "restart"
+        },
+        "flags": [
+          {
+            "name": "request-id",
+            "api": "request_id",
+            "type": "string",
+            "optional": true
+          }
+        ]
+      },
+      {
+        "name": "pool rename",
+        "route": {
+          "method": "POST",
+          "path": "/v1/pool/modify",
+          "action": "rename"
+        },
+        "flags": []
+      },
+      {
+        "name": "pool view",
+        "route": {
+          "method": "GET",
+          "path": "/v1/pool/"
+        },
+        "flags": []
+      },
+      {
+        "name": "help",
+        "flags": []
+      }
+    ]
+  }
+}
