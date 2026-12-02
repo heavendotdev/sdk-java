@@ -12,7 +12,7 @@
   <name>Heaven Java SDK</name>
   <description>A client for Heaven's HTTPS command API</description>
 
-  <url>https://heaven.dev/docs/http-api</url>
+  <url>https://heaven.dev</url>
   <licenses>
     <license>
       <name>Apache License, Version 2.0</name>

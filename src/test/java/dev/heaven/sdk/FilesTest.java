@@ -175,7 +175,10 @@ class FilesTest {
     void aStreamCutShortLeavesTheFileUnchangedAndIsNeverSentAgain() throws IOException {
         lobby.files.put("/srv/old", "old".getBytes(StandardCharsets.UTF_8));
         lobby.script.add("cut_upload");
-        byte[][] big = new byte[40][];
+        // Far more than a machine buffers between the client and the server
+        // (a loopback connection takes a few MiB, more on a busy machine), so
+        // the cut always comes before the end. Made as it is read: 75 MiB.
+        byte[][] big = new byte[1024][];
         java.util.Arrays.fill(big, BINARY);
         Pipe pipe = new Pipe(big);
         HeavenException e = assertThrows(HeavenException.class, () -> heaven.files().upload("my-site", "/srv/old", pipe.in));
