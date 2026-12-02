@@ -1,5 +1,11 @@
 # Heaven's Java SDK
 
+[Heaven](https://heaven.dev) gives every agent a computer: a persistent Linux
+Computer with root access, in pools that share CPU, memory and storage. Start
+with [getting started](https://heaven.dev/docs/getting-started) and the
+[SDK guide](https://heaven.dev/docs/sdks#java); [pricing](https://heaven.dev/pricing)
+has the prices.
+
 A client for Heaven's HTTPS command API ([HTTP API guide](https://heaven.dev/docs/http-api))
 for Java 17 and later. It uses the JDK's `java.net.http` client and one
 dependency, Jackson (`jackson-databind` 2.18.12), for JSON.
