@@ -449,6 +449,21 @@ class HeavenTest {
             }
         }
 
+        /** Its retry_after paces the caller. Sending it again is theirs to decide, with a request ID or without. */
+        @Test
+        void aPurchaseRefusedForNoRoomIsNeverSentAgain() {
+            for (String requestId : new String[] {null, "buy-1"}) {
+                try (FakeHeaven fake = new FakeHeaven(refusal(409, err("over_capacity", "No room right now.", "retry_after", 30)), ok(Map.of()))) {
+                    HeavenException e = assertThrows(HeavenException.class,
+                            () -> client(fake).request("POST", "/v1/organization/capacity/create", Map.of("plan", 4), requestId));
+                    assertTrue(e.is(HeavenException.OVER_CAPACITY));
+                    assertEquals(30, e.retryAfter());
+                    assertEquals(1, fake.seen.size());
+                    assertTrue(slept.isEmpty());
+                }
+            }
+        }
+
         @Test
         void theHeaderCountsWhenTheBodyNamesNoWait() {
             try (FakeHeaven fake = new FakeHeaven(refusal(429, err("busy", "Busy.")).header("Retry-After", "3"), ok(data("computers/view")))) {

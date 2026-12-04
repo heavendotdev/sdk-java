@@ -20,7 +20,8 @@ import java.util.Map;
  *     {@code payment_required}), or null
  * @param action the command the message suggests, or null
  * @param retryAfter seconds to wait before sending it again ({@code busy},
- *     {@code rate_limited}), or null
+ *     {@code rate_limited}, and {@code over_capacity} for a server with no
+ *     room, which the SDK never sends again itself), or null
  * @param raw the error object as sent, fields this SDK does not name included
  */
 public record ApiError(
