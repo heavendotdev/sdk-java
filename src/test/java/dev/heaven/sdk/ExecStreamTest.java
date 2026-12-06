@@ -22,7 +22,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +48,9 @@ class ExecStreamTest {
             ex.getResponseHeaders().set("Heaven-Request-Id", "req-stream");
             ex.sendResponseHeaders(200, 0);
             os = ex.getResponseBody();
+            // The stream begins before its first line, as the lobby's does:
+            // newer JDKs' HttpServer holds the headers until a flush.
+            os.flush();
         }
 
         Lines line(String json) throws IOException {
@@ -280,18 +285,31 @@ class ExecStreamTest {
         }
         stop();
 
-        // The stream timeout ends a quiet one, as unknown.
+        // The stream timeout ends a quiet one, as unknown, and says so. Several
+        // at once, so that a timer of the JDK's would end some of them first.
         CountDownLatch release = new CountDownLatch(1);
         Heaven quiet = lobby(ex -> {
             new Lines(ex);
             release.await(20, TimeUnit.SECONDS);
         }, Heaven.builder().streamTimeout(Duration.ofMillis(500)));
         long t0 = System.nanoTime();
-        try (ExecStream run = quiet.execStream("blog", "sleep 600")) {
-            ExecStreamException e = assertThrows(ExecStreamException.class, () -> run.iterator().hasNext());
-            assertTrue(e.getMessage().contains("stream timeout"), e.getMessage());
+        ExecutorService readers = Executors.newFixedThreadPool(20);
+        try {
+            List<Future<String>> ends = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                ends.add(readers.submit(() -> {
+                    try (ExecStream run = quiet.execStream("blog", "sleep 600")) {
+                        return assertThrows(ExecStreamException.class, () -> run.iterator().hasNext()).getMessage();
+                    }
+                }));
+            }
+            for (Future<String> end : ends) {
+                String message = end.get();
+                assertTrue(message.contains("stream timeout"), message);
+            }
         } finally {
             release.countDown();
+            readers.shutdownNow();
         }
         assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(5));
     }

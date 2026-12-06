@@ -1,7 +1,7 @@
 package dev.heaven.sdk;
 
 /**
- * A download cut short after {@link #bytes()} arrived, of kind
+ * A download cut short after it wrote {@link #bytes()}, of kind
  * {@code unavailable}: reading changes nothing in the Computer, so it can be
  * sent again. {@link ComputerFiles#download(String, String, java.io.OutputStream)}
  * has written those bytes, for the caller to discard;
@@ -18,7 +18,10 @@ public final class DownloadCutException extends HeavenException {
         if (cause != null) initCause(cause);
     }
 
-    /** How many bytes arrived before the download was cut short. */
+    /**
+     * How many bytes were written before the download was cut short. The
+     * last bytes to reach the client before the cut may be missing.
+     */
     public long bytes() {
         return bytes;
     }

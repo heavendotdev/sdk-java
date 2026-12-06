@@ -16,12 +16,12 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.1.3</version>
+  <version>0.1.4</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.1.3")`. Without either,
-`heaven-sdk-0.1.3.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.1.4")`. Without either,
+`heaven-sdk-0.1.4.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Use
@@ -60,7 +60,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.1.3.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.1.4.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 
@@ -161,7 +161,7 @@ heaven.files().download("blog", "/var/log/app.log", System.out);
   already there as it was. A replaced file keeps its permissions.
 - A download to an `OutputStream` writes as the bytes arrive, so one cut
   short throws `DownloadCutException` (kind `unavailable`, `bytes()`
-  says how many arrived) after `out` has those bytes: discard them.
+  says how many it wrote) after `out` has those bytes: discard them.
 - A transfer runs as long as it keeps moving: one that makes no progress
   for `requestTimeout` ends. Time spent waiting on your stream doesn't
   count.

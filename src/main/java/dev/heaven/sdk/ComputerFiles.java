@@ -130,8 +130,8 @@ public final class ComputerFiles {
      * it arrives, and answers how many bytes it wrote; {@code out} is not
      * closed. A missing or unreadable file is refused before any byte. A
      * download cut short throws {@link DownloadCutException} after
-     * {@code out} has the bytes that arrived, for the caller to discard. It is
-     * sent again only while no byte has arrived.
+     * {@code out} has the bytes written before the cut, for the caller to
+     * discard. It is sent again only while no byte has arrived.
      *
      * @throws IOException when {@code out} fails, as it failed
      */

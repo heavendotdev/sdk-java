@@ -213,14 +213,17 @@ class FilesTest {
     }
 
     @Test
-    void aDownloadCutShortThrowsAfterTheBytesThatArrived() throws IOException {
+    void aDownloadCutShortThrowsAfterTheBytesItWrote() throws IOException {
         lobby.files.put("/srv/big", BINARY);
         lobby.script.add("cut_download");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         DownloadCutException e = assertThrows(DownloadCutException.class, () -> heaven.files().download("my-site", "/srv/big", out));
         assertEquals(HeavenException.UNAVAILABLE, e.kind());
-        assertEquals(BINARY.length / 2, e.bytes());
-        assertArrayEquals(java.util.Arrays.copyOf(BINARY, BINARY.length / 2), out.toByteArray());
+        // The JDK's client can drop the last bytes that reached it when the
+        // connection breaks (issue #2554), so out may hold less than the half
+        // sent, but always exactly bytes() of the file's start.
+        assertTrue(e.bytes() > 0 && e.bytes() <= BINARY.length / 2, "bytes " + e.bytes());
+        assertArrayEquals(java.util.Arrays.copyOf(BINARY, (int) e.bytes()), out.toByteArray());
         assertEquals(1, lobby.seen.size());
     }
 

@@ -26,7 +26,7 @@ echo "== build, test and install the SDK"
 echo "== build the consumer against the installed artifact"
 "$MVN" -B -q "$REPO" -f consumer/pom.xml package dependency:build-classpath -Dmdep.outputFile="$WORK/consumer.cp"
 CP=$(cat "$WORK/consumer.cp")
-case "$CP" in *"/dev/heaven/heaven-sdk/0.1.3/heaven-sdk-0.1.3.jar"*) ;; *) echo "the consumer did not resolve the installed SDK: $CP"; exit 1 ;; esac
+case "$CP" in *"/dev/heaven/heaven-sdk/0.1.4/heaven-sdk-0.1.4.jar"*) ;; *) echo "the consumer did not resolve the installed SDK: $CP"; exit 1 ;; esac
 case "$CP" in *"jackson-databind-2.18.12.jar"*) ;; *) echo "the consumer did not resolve Jackson transitively: $CP"; exit 1 ;; esac
 
 echo "== start a stand-in lobby"

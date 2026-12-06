@@ -61,7 +61,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.1.3";
+    public static final String VERSION = "0.1.4";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -251,11 +251,13 @@ public final class Heaven {
         }
         long deadline = System.nanoTime() + streamTimeout.toNanos();
         // The stream is not compressed, so each line arrives as it is
-        // written; its begun answer carries no envelope.
+        // written; its begun answer carries no envelope. It has no request
+        // timeout: from Java 26 that also ends the body, racing the
+        // stream's own deadline with a message that does not name it. The
+        // wait below bounds the answer's start, and ExecStream the rest.
         HttpRequest req = HttpRequest.newBuilder(httpRequest(c, uri(c)),
                         (name, value) -> !name.equalsIgnoreCase("Accept") && !name.equalsIgnoreCase("Accept-Encoding"))
                 .setHeader("Accept", "application/x-ndjson")
-                .timeout(streamTimeout)
                 .build();
         CompletableFuture<HttpResponse<InputStream>> future = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
         HttpResponse<InputStream> resp;
@@ -274,9 +276,7 @@ public final class Heaven {
                 throw new HeavenException(ApiError.of(HeavenException.UNAVAILABLE,
                         "Could not connect to " + origin + ": " + cause.getMessage() + ". Nothing was sent.", null, null), 0, null, false);
             }
-            throw streamLost(cause instanceof java.net.http.HttpTimeoutException
-                    ? "No answer within the stream timeout (" + streamTimeout + ")."
-                    : "The connection failed: " + cause + ".");
+            throw streamLost("The connection failed: " + cause + ".");
         }
         String type = resp.headers().firstValue("Content-Type").orElse("");
         String heavenId = resp.headers().firstValue("Heaven-Request-Id").orElse(null);
