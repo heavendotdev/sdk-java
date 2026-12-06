@@ -16,12 +16,12 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.1.4</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.1.4")`. Without either,
-`heaven-sdk-0.1.4.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.2.0")`. Without either,
+`heaven-sdk-0.2.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Use
@@ -60,7 +60,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.1.4.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.2.0.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 

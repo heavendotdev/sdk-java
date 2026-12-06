@@ -61,7 +61,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.1.4";
+    public static final String VERSION = "0.2.0";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";

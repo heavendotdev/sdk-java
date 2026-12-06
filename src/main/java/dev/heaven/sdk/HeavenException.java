@@ -31,8 +31,6 @@ public class HeavenException extends RuntimeException {
     public static final String CONFLICT = "conflict";
     /** 409: the pool, its storage or its host is full. */
     public static final String OVER_CAPACITY = "over_capacity";
-    /** 409: a host's access list has no room. */
-    public static final String ACCESS_LIST_FULL = "access_list_full";
     /** 429: not accepted, nothing changed; send it again shortly. */
     public static final String BUSY = "busy";
     /** 429: not accepted; send it again after {@link #retryAfter()}. */
