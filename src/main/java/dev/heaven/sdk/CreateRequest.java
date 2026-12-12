@@ -62,7 +62,7 @@ public final class CreateRequest {
 
         private Builder() {}
 
-        /** The new Computer's name: 3 to 63 lowercase letters, digits and hyphens. Omitted, Heaven picks one. */
+        /** The new Computer's name: 3 to 58 lowercase letters, digits and hyphens. A prefix of digits followed by a hyphen is reserved for web ports. Omitted, Heaven picks one. */
         public Builder name(String name) {
             return field("name", name);
         }
