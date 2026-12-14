@@ -43,6 +43,7 @@ public class HeavenException extends RuntimeException {
     public static final String REDIRECT = "redirect";
 
     private final transient ApiError error;
+    private String pollId;
     private final int status;
     private final String heavenRequestId;
     // Whether the lobby itself sent this error object, as opposed to the
@@ -106,7 +107,11 @@ public class HeavenException extends RuntimeException {
 
     /** The operation to read before repeating the work, or null. */
     public String operationId() {
-        return error.operationId();
+        return error.operationId() != null ? error.operationId() : pollId;
+    }
+
+    void polling(String id) {
+        this.pollId = id;
     }
 
     /** The page that fixes it, such as Stripe's for {@code payment_required}, or null. */

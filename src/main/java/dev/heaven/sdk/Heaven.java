@@ -61,7 +61,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.2.1";
+    public static final String VERSION = "0.3.0";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -87,10 +87,12 @@ public final class Heaven {
     private final String apiKey;
     private final URI origin;
     final Duration requestTimeout;
+    private final Duration sandboxFileTimeout;
     private final Duration streamTimeout;
     final int maxRetries;
     private final Duration maxRetryWait;
     final HttpClient http;
+    private final Sandboxes sandboxes = new Sandboxes(this);
     private final Computers computers = new Computers(this);
     private final Operations operations = new Operations(this);
     private final ComputerFiles files = new ComputerFiles(this);
@@ -118,6 +120,7 @@ public final class Heaven {
         }
         this.origin = checkedOrigin(base);
         this.requestTimeout = positive(b.requestTimeout, "requestTimeout");
+        this.sandboxFileTimeout = b.sandboxFileTimeout;
         this.streamTimeout = positive(b.streamTimeout, "streamTimeout");
         if (b.maxRetries < 0) throw new IllegalArgumentException("maxRetries is 0 or more.");
         this.maxRetries = b.maxRetries;
@@ -132,6 +135,11 @@ public final class Heaven {
     /** A client from HEAVEN_API_KEY, and HEAVEN_DOMAIN or heaven.dev, with the default timeouts. */
     public static Heaven fromEnvironment() {
         return builder().build();
+    }
+
+    /** The project selected by this client's API key. */
+    public Sandboxes sandboxes() {
+        return sandboxes;
     }
 
     public static Builder builder() {
@@ -451,6 +459,10 @@ public final class Heaven {
             return new Call("POST", path, null, body, null, requestId, requestId != null ? MODE_IDEMPOTENT : MODE_ONCE);
         }
 
+        static Call upload(String path, Map<String, Object> query, byte[] data, String key) {
+            return new Call("POST", path, query, null, data, key, MODE_IDEMPOTENT);
+        }
+
         Call timeout(Duration d) {
             timeout = d;
             return this;
@@ -544,7 +556,8 @@ public final class Heaven {
 
     private Response send(HttpRequest req, Call c) throws NotSent, Lost {
         HttpResponse<byte[]> resp;
-        Duration timeout = c.timeout != null ? c.timeout : requestTimeout;
+        Duration fallback = c.path.equals("/v1/sandbox/file") ? sandboxFileTimeout : requestTimeout;
+        Duration timeout = c.timeout != null ? c.timeout : fallback;
         CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray());
         try {
             resp = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
@@ -583,11 +596,20 @@ public final class Heaven {
             byte[] raw = resp.body();
             String encoding = resp.headers().firstValue("Content-Encoding").orElse("");
             if ("gzip".equalsIgnoreCase(encoding.trim())) raw = gunzip(raw);
+            if (c.path.equals("/v1/sandbox/file") && c.method.equals("GET") && status == 200) {
+                return new Response(raw, status, lowerCase(resp.headers().map()), heavenId, null);
+            }
             if (raw.length > 0) envelope = Json.parse(new String(raw, StandardCharsets.UTF_8));
         } catch (IOException | IllegalArgumentException garbled) {
             envelope = null;
         }
         Map<String, Object> env = Fields.map(envelope);
+        if ((c.path.startsWith("/v1/sandbox/") || c.path.equals("/v1/project/")) && envelope instanceof Map<?, ?>) {
+            if (status == 200 || status == 202) env = Map.of("version", 1, "data", env);
+            else if (env.get("error") instanceof String message && env.get("code") instanceof String code) {
+                env = Map.of("version", 1, "error", Map.of("kind", code, "message", message));
+            }
+        }
         Map<String, Object> error = Fields.map(env, "error");
         if (!error.isEmpty() && env.get("version") instanceof Number v && v.intValue() == 1 && status >= 400) {
             ApiError e = ApiError.fromJson(error);
@@ -766,13 +788,14 @@ public final class Heaven {
         private String baseUrl;
         private Duration connectTimeout = Duration.ofSeconds(10);
         private Duration requestTimeout = Duration.ofSeconds(60);
+        private Duration sandboxFileTimeout = Duration.ofSeconds(90);
         private Duration streamTimeout = Duration.ofMinutes(61);
         private int maxRetries = 2;
         private Duration maxRetryWait = Duration.ofSeconds(30);
 
         private Builder() {}
 
-        /** The bearer credential: an API key ({@code heaven1...}) or a signed {@code heaven0} token. Default: HEAVEN_API_KEY. */
+        /** The bearer credential: a project key, API key or a signed {@code heaven0} token. Default: HEAVEN_API_KEY. */
         public Builder apiKey(String apiKey) {
             this.apiKey = apiKey;
             return this;
@@ -797,11 +820,12 @@ public final class Heaven {
         }
 
         /**
-         * How long to wait for each whole answer. Default 60 seconds, which
-         * covers exec's 30. An operation wait asks for longer by itself.
+         * How long to wait for each whole answer. Defaults to 90 seconds for
+         * sandbox files and 60 seconds for other requests. An operation wait asks for longer by itself.
          */
         public Builder requestTimeout(Duration d) {
             this.requestTimeout = d;
+            this.sandboxFileTimeout = d;
             return this;
         }
 

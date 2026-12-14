@@ -16,15 +16,62 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.2.1</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.2.1")`. Without either,
-`heaven-sdk-0.2.1.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.3.0")`. Without either,
+`heaven-sdk-0.3.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
-## Use
+## Project sandboxes
+
+Set a spending cap and fund your project in the dashboard. Create a project
+key with `create`, `status`, `exec`, `result` and `destroy` for this example.
+Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
+(hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
+a temporary sandbox, runs a command and destroys the sandbox when the block exits.
+
+```java
+import dev.heaven.sdk.*;
+import java.time.Duration;
+
+var api = Heaven.fromEnvironment().sandboxes();
+try (Sandbox box = api.create(null, null, 60, Duration.ofMinutes(1))) {
+    var job = box.execDetached("printf hello", null);
+    System.out.println(box.result(job.job()).waitFor(Duration.ofMinutes(1)).text());
+}
+```
+
+Use `createAsync` and `execAsync` for futures. For detached work save the ticket from `api.createDetached(null, null, 60, null)` and reconnect with `api.ticket(ticket)`. A timeout carries the operation ID in `HeavenException.operationId()`.
+
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage(null)` shows expiration and charges. Review the maximum charge from `box.quote(3600)` before applying its quote ID with `box.extend(quoteId, requestId)`.
+
+### Resume an interrupted wait
+
+When a status read fails after acceptance, `HeavenException.operationId()` holds the
+lifecycle ticket or command job ID. Reconnect with `api.ticket(ticket).waitFor(timeout)`
+for a lifecycle change or `box.result(job).waitFor(timeout)` for a job.
+After reconnecting to a start ticket, check that `box.phase()` is
+`running`. A cancelled start also ends the wait.
+
+If you lost the first response before getting a ticket or job ID, retry
+only with the original request ID and identical fields. A new ID can
+start new work.
+
+A timeout only stops the local wait. If creation times out before the
+cleanup block starts, reconnect by ticket. You can cancel queued work
+with the `cancel` scope or destroy the sandbox if it started. Once
+entered, the block destroys its sandbox on exit even if a command times
+out. To keep work across disconnects, create the sandbox outside that
+block and save its stable ID and ticket.
+
+List entries expose the RFC 3339 creation time in `box.createdAt()`, or
+`null` when absent. File transfers support up to 1 MiB. Read logs from
+the next byte offset while pending. Web previews are private by default.
+Only share an expiring link or make a preview public when intended.
+
+## Computers
 
 ```java
 import dev.heaven.sdk.*;
@@ -62,7 +109,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.2.1.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.3.0.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 
