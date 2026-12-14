@@ -16,12 +16,12 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.3.0")`. Without either,
-`heaven-sdk-0.3.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.3.1")`. Without either,
+`heaven-sdk-0.3.1.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Project sandboxes
@@ -45,7 +45,7 @@ try (Sandbox box = api.create(null, null, 60, Duration.ofMinutes(1))) {
 
 Use `createAsync` and `execAsync` for futures. For detached work save the ticket from `api.createDetached(null, null, 60, null)` and reconnect with `api.ticket(ticket)`. A timeout carries the operation ID in `HeavenException.operationId()`.
 
-Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage(null)` shows expiration and charges. Review the maximum charge from `box.quote(3600)` before applying its quote ID with `box.extend(quoteId, requestId)`.
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage(null)` returns the storage record. Paused and stopped sandboxes have free storage with no expiration. We’ll email you at least 30 days before introducing storage charges or retention limits.
 
 ### Resume an interrupted wait
 
@@ -109,7 +109,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.3.0.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.3.1.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 
