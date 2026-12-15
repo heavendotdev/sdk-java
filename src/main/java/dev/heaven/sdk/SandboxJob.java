@@ -37,8 +37,8 @@ public final class SandboxJob {
         long deadline = System.nanoTime() + timeout.toNanos();
         SandboxJob current = this;
         while (current.pending()) {
-            var query = Map.<String, Object>of("sandbox", sandbox.id(), "job", job());
-            current = new SandboxJob(sandbox, sandbox.api.get("result", query, sandbox.api.pause(deadline, job())));
+            var data = sandbox.api.get(sandbox.jobRoute(job()), Map.of(), sandbox.api.pause(deadline, job()), job());
+            current = new SandboxJob(sandbox, data);
         }
         if (current.exitCode() == null) throw Sandboxes.failed("sandbox_failed", "Job ended without an exit code", job());
         return current;

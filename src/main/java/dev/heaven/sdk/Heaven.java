@@ -61,7 +61,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.3.1";
+    public static final String VERSION = "0.4.0";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -463,6 +463,11 @@ public final class Heaven {
             return new Call("POST", path, query, null, data, key, MODE_IDEMPOTENT);
         }
 
+        /** A DELETE with no body, repeated only with the same request ID. */
+        static Call delete(String path, String requestId) {
+            return new Call("DELETE", path, null, null, null, Objects.requireNonNull(requestId), MODE_IDEMPOTENT);
+        }
+
         Call timeout(Duration d) {
             timeout = d;
             return this;
@@ -556,7 +561,7 @@ public final class Heaven {
 
     private Response send(HttpRequest req, Call c) throws NotSent, Lost {
         HttpResponse<byte[]> resp;
-        Duration fallback = c.path.equals("/v1/sandbox/file") ? sandboxFileTimeout : requestTimeout;
+        Duration fallback = Sandboxes.isFiles(c.path) ? sandboxFileTimeout : requestTimeout;
         Duration timeout = c.timeout != null ? c.timeout : fallback;
         CompletableFuture<HttpResponse<byte[]>> future = http.sendAsync(req, HttpResponse.BodyHandlers.ofByteArray());
         try {
@@ -596,7 +601,7 @@ public final class Heaven {
             byte[] raw = resp.body();
             String encoding = resp.headers().firstValue("Content-Encoding").orElse("");
             if ("gzip".equalsIgnoreCase(encoding.trim())) raw = gunzip(raw);
-            if (c.path.equals("/v1/sandbox/file") && c.method.equals("GET") && status == 200) {
+            if (Sandboxes.isFiles(c.path) && c.method.equals("GET") && status == 200) {
                 return new Response(raw, status, lowerCase(resp.headers().map()), heavenId, null);
             }
             if (raw.length > 0) envelope = Json.parse(new String(raw, StandardCharsets.UTF_8));
@@ -604,7 +609,7 @@ public final class Heaven {
             envelope = null;
         }
         Map<String, Object> env = Fields.map(envelope);
-        if ((c.path.startsWith("/v1/sandbox/") || c.path.equals("/v1/project/")) && envelope instanceof Map<?, ?>) {
+        if (Sandboxes.isProjectRoute(c.path) && envelope instanceof Map<?, ?>) {
             if (status == 200 || status == 202) env = Map.of("version", 1, "data", env);
             else if (env.get("error") instanceof String message && env.get("code") instanceof String code) {
                 env = Map.of("version", 1, "error", Map.of("kind", code, "message", message));

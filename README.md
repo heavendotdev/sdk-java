@@ -16,12 +16,12 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.3.1</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.3.1")`. Without either,
-`heaven-sdk-0.3.1.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.4.0")`. Without either,
+`heaven-sdk-0.4.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Project sandboxes
@@ -30,7 +30,7 @@ Set a spending cap and fund your project in the dashboard. Create a project
 key with `create`, `status`, `exec`, `result` and `destroy` for this example.
 Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
 (hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
-a temporary sandbox, runs a command and destroys the sandbox when the block exits.
+a temporary sandbox, runs a command and deletes the sandbox when the block exits.
 
 ```java
 import dev.heaven.sdk.*;
@@ -45,15 +45,77 @@ try (Sandbox box = api.create(null, null, 60, Duration.ofMinutes(1))) {
 
 Use `createAsync` and `execAsync` for futures. For detached work save the ticket from `api.createDetached(null, null, 60, null)` and reconnect with `api.ticket(ticket)`. A timeout carries the operation ID in `HeavenException.operationId()`.
 
-Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage(null)` returns the storage record. Paused and stopped sandboxes have free storage with no expiration. We’ll email you at least 30 days before introducing storage charges or retention limits.
+Check the current project and allowed actions with `api.project()`. For a suspended sandbox, `box.storage(null)` returns the storage record. Storage is free for paused sandboxes, stopped sandboxes and named snapshots. None of them expire. We’ll email you at least 30 days before introducing storage charges or retention limits.
+
+### Fork a stopped sandbox
+
+Use `Sandbox child = stopped.fork()` on the handle returned by stop. The new sandbox
+has its own disk, identity and bill. The parent stays stopped. The disk
+copy includes saved credentials. Grant `fork` and `create`, plus `status`
+to wait for the child.
+
+### Stop, suspend, start and resume
+
+`box.stop()` saves the sandbox's files and closes it. `box.start()` runs it
+again. `box.suspend()` saves memory on any non-nested sandbox.
+`box.resume()` runs a suspended sandbox again.
+
+```java
+try (Sandbox box = api.create(null, "small", 600, Duration.ofMinutes(2))) {
+    box.suspend(Duration.ofMinutes(2));
+    box.resume("small", 600, Duration.ofMinutes(2));
+}
+```
+
+Start and resume keep the original size, nesting mode and template version.
+For a prepared template, take `size`, `nested`, the template ID and its digest
+from the same project offer in `hvn sandbox templates --json`.
+
+```java
+api.createDetached(null, size, null, null, nested, id, digest)
+```
+
+A completed stop or suspend ticket reports phase `closed`, outcome
+`suspended` and `persistence()` `files` or `memory`. The wait requires
+`files` for a stop and `memory` for a suspend. A missing or different value
+throws `sandbox_failed` with the ticket in `operationId()` and the final
+status in `error().raw()`. Waiting never sends another change. Reading a
+saved sandbox with `api.connect(id)` reports phase `suspended` with its
+`persistence()`.
+
+Each change has a `...Detached(..., requestId)` form that returns after
+acceptance and an overload that waits up to a timeout. `box.delete()`
+removes the sandbox for good, and `box.destroy()` does the same.
+
+| Method | Request |
+| --- | --- |
+| `api.createDetached(name, size, seconds, requestId)` | `POST /v1/sandboxes` |
+| `api.list()` | `GET /v1/sandboxes` |
+| `api.connect(idOrName)` | `GET /v1/sandboxes/{id}` |
+| `api.ticket(ticket)`, `box.waitFor(timeout)` | `GET /v1/sandbox-tickets/{ticket}` |
+| `box.cancel()` | `POST /v1/sandbox-tickets/{ticket}/cancel` for queued work |
+| `box.stop()`, `box.suspend()` | `POST /v1/sandboxes/{id}/stop` or `/suspend` |
+| `box.start(size, seconds, timeout)`, `box.resume(size, seconds, timeout)` | `POST /v1/sandboxes/{id}/start` or `/resume` |
+| `box.delete()`, `box.destroy()` | `DELETE /v1/sandboxes/{id}` |
+| `box.execDetached(command, requestId)` | `POST /v1/sandboxes/{id}/exec` |
+| `box.result(job)`, `box.logs(job, offset)` | `GET /v1/sandboxes/{id}/jobs/{job}` and `/logs` |
+| `box.readFile(path)`, `box.writeFile(path, bytes)` | `GET` or `POST /v1/sandboxes/{id}/files?path=...` |
+| `box.preview(port, ...)`, `box.previews()`, `box.withdraw(name, revision)` | `/v1/sandboxes/{id}/previews` and `/previews/withdraw` |
+| `box.storage(save)`, `box.quote(seconds)`, `box.extend(quote, requestId)` | `/v1/sandboxes/{id}/storage`, `/storage/quote` and `/storage/extend` |
+| `api.project()`, `api.wallet()` | `GET /v1/project/` and `GET /v1/project/wallet` |
+
+Sandbox IDs, names, tickets and job IDs are 1 to 64 ASCII letters, digits,
+dashes or underscores. Anything else is refused before sending. Every change
+carries an `Idempotency-Key` and is sent again only as the same request.
 
 ### Resume an interrupted wait
 
 When a status read fails after acceptance, `HeavenException.operationId()` holds the
 lifecycle ticket or command job ID. Reconnect with `api.ticket(ticket).waitFor(timeout)`
 for a lifecycle change or `box.result(job).waitFor(timeout)` for a job.
-After reconnecting to a start ticket, check that `box.phase()` is
-`running`. A cancelled start also ends the wait.
+After reconnecting to a start or resume ticket, check that `box.phase()` is
+`running`. For a stop or suspend ticket, check `box.persistence()`. A
+cancelled start also ends the wait.
 
 If you lost the first response before getting a ticket or job ID, retry
 only with the original request ID and identical fields. A new ID can
@@ -61,15 +123,24 @@ start new work.
 
 A timeout only stops the local wait. If creation times out before the
 cleanup block starts, reconnect by ticket. You can cancel queued work
-with the `cancel` scope or destroy the sandbox if it started. Once
-entered, the block destroys its sandbox on exit even if a command times
+with the `cancel` scope or delete the sandbox if it started. Once
+entered, the block deletes its sandbox on exit even if a command times
 out. To keep work across disconnects, create the sandbox outside that
 block and save its stable ID and ticket.
 
 List entries expose the RFC 3339 creation time in `box.createdAt()`, or
-`null` when absent. File transfers support up to 1 MiB. Read logs from
+`null` when absent. The single-call file methods support up to 1 MiB. Read logs from
 the next byte offset while pending. Web previews are private by default.
 Only share an expiring link or make a preview public when intended.
+
+Use `box.transfer` for [resumable transfers](https://runtime.heaven.dev/docs/files#resumable) under `/work`.
+Keep the ticket returned by `start`. Send up to 512 KiB of bytes per chunk
+and verify the whole file with a SHA-256 digest at `commit`.
+
+### Limit outbound access
+
+With SDK 0.4.0, use `create(name, size, seconds, timeout, "off")` at creation to disable outbound access.
+The setting survives a restart or resume. See [outbound access](https://runtime.heaven.dev/docs/sandboxes#outbound).
 
 ## Computers
 
@@ -109,7 +180,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.3.1.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.4.0.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 
