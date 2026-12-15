@@ -16,12 +16,12 @@ Add it to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.4.0</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.4.0")`. Without either,
-`heaven-sdk-0.4.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.6.0")`. Without either,
+`heaven-sdk-0.6.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Project sandboxes
@@ -180,7 +180,7 @@ Run it from source against the built jar:
 
 ```sh
 mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.4.0.jar" \
+HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.6.0.jar" \
   examples/Quickstart.java my-first-box --pool web
 ```
 
@@ -407,3 +407,7 @@ lobby's own (`web/apps/docs/generated/responses.json`). In this repository
 commands take a request ID differ from the lobby's (`tests/api_routes.json`,
 `internal/commandinput/request_id_commands.json`); copy them again then. No
 test uses a real key or reaches Heaven.
+
+To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `300, "memory"` after the outbound option in `createDetached` at creation. Use the files mode with nested VMs.
+
+Use `budgetMicros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.

@@ -138,7 +138,29 @@ public final class Sandboxes {
     /** Use an approved template and an outbound restriction together. */
     public Sandbox createDetached(String name, String size, Integer seconds, String requestId,
                                   Boolean nested, String template, String templateDigest, String outbound) {
+        return createDetached(name, size, seconds, requestId, nested, template, templateDigest, outbound, null, null);
+    }
+
+    /** Set a quiet interval and choose files or memory for the initial run. */
+    public Sandbox createDetached(String name, String size, Integer seconds, String requestId,
+                                  Boolean nested, String template, String templateDigest, String outbound,
+                                  Integer idleSeconds, String onIdle) {
+        return createDetached(name, size, seconds, requestId, nested, template, templateDigest, outbound, idleSeconds, onIdle, null);
+    }
+
+    /** Set a lifetime compute budget in US microdollars. */
+    public Sandbox createDetached(String name, String size, Integer seconds, String requestId,
+                                  Boolean nested, String template, String templateDigest, String outbound, Long budgetMicros) {
+        return createDetached(name, size, seconds, requestId, nested, template, templateDigest, outbound, null, null, budgetMicros);
+    }
+
+    public Sandbox createDetached(String name, String size, Integer seconds, String requestId,
+                                  Boolean nested, String template, String templateDigest, String outbound,
+                                  Integer idleSeconds, String onIdle, Long budgetMicros) {
         Map<String, Object> body = new LinkedHashMap<>();
+        if (idleSeconds != null) body.put("idle_seconds", idleSeconds);
+        if (onIdle != null) body.put("on_idle", onIdle);
+        if (budgetMicros != null) body.put("budget_micros", budgetMicros);
         if (outbound != null) body.put("outbound", outbound);
         if (name != null) body.put("name", name);
         if (size != null) body.put("size", size);
