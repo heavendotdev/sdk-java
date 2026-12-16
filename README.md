@@ -1,45 +1,59 @@
-# Heaven's Java SDK
+# Heaven Java SDK
 
-[Heaven](https://heaven.dev) gives every agent a computer: a persistent Linux
-Computer with root access, in pools that share CPU, memory and storage. Start
-with [getting started](https://heaven.dev/docs/getting-started) and the
-[SDK guide](https://heaven.dev/docs/sdks#java); [pricing](https://heaven.dev/pricing)
-has the prices.
+Fast, reliable, and cheap sandboxes for coding agents.
 
-A client for Heaven's HTTPS command API ([HTTP API guide](https://heaven.dev/docs/http-api))
-for Java 17 and later. It uses the JDK's `java.net.http` client and one
-dependency, Jackson (`jackson-databind` 2.18.12), for JSON.
+Run tests in a Linux VM from Java. Disconnect while a job runs,
+retrieve its output by ID and [save the sandbox](https://heaven.dev/docs/saves) for later.
 
-Add it to your POM:
+[Quickstart](https://heaven.dev/docs/getting-started) | [Java guide](https://heaven.dev/docs/sdks#java) | [Prices](https://heaven.dev/docs/spending#prices)
+
+## Installation
+
+Use Java 17 or newer. The SDK uses the JDK HTTP client and Jackson for JSON.
+Add this dependency to your POM.
 
 ```xml
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.6.0")`. Without either,
-`heaven-sdk-0.6.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.7.0")`. Without either,
+`heaven-sdk-0.7.0.jar` and Jackson's three 2.18.12 jars (`jackson-databind`,
 `jackson-core` and `jackson-annotations`) are the whole classpath.
 
 ## Project sandboxes
 
-Set a spending cap and fund your project in the dashboard. Create a project
-key with `create`, `status`, `exec`, `result` and `destroy` for this example.
-Set `HEAVEN_DOMAIN` to the **API host** in your project's **Settings**
-(hostname only) and `HEAVEN_API_KEY` to the project key. The example creates
-a temporary sandbox, runs a command and deletes the sandbox when the block exits.
+For local development, [install the CLI](https://heaven.dev/docs/cli#install)
+and run `hvn auth login` once. The SDK uses your selected project.
+After `hvn project use`, restart your program.
+
+For apps and CI, set `HEAVEN_API_KEY` to a [project key](https://heaven.dev/docs/keys#permissions)
+with `create`, `status`, `exec`, `result` and `destroy`. A key takes precedence
+over your CLI sign-in. For another deployment, also set `HEAVEN_DOMAIN` to
+its API hostname.
+
+This [example](https://github.com/heavendotdev/sdk-java/blob/main/examples/Quickstart.java)
+creates a sandbox with a 60-second running limit. It starts `uname -s`,
+looks up the result by job ID, prints `Linux` and requests deletion on exit.
 
 ```java
-import dev.heaven.sdk.*;
+import dev.heaven.sdk.Heaven;
 import java.time.Duration;
 
-var api = Heaven.fromEnvironment().sandboxes();
-try (Sandbox box = api.create(null, null, 60, Duration.ofMinutes(1))) {
-    var job = box.execDetached("printf hello", null);
-    System.out.println(box.result(job.job()).waitFor(Duration.ofMinutes(1)).text());
+public final class Quickstart {
+    public static void main(String[] args) {
+        var api = Heaven.fromEnvironment().sandboxes();
+        var timeout = Duration.ofMinutes(1);
+        try (var box = api.create(null, null, 60, timeout)) {
+            var job = box.execDetached("uname -s", null);
+            var result = box.result(job.job()).waitFor(timeout);
+            if (result.exitCode() != 0) throw new IllegalStateException(result.text());
+            System.out.print(result.text());
+        }
+    }
 }
 ```
 
@@ -139,10 +153,21 @@ and verify the whole file with a SHA-256 digest at `commit`.
 
 ### Limit outbound access
 
-With SDK 0.4.0, use `create(name, size, seconds, timeout, "off")` at creation to disable outbound access.
+Use `create(name, size, seconds, timeout, "off")` at creation to disable outbound access.
 The setting survives a restart or resume. See [outbound access](https://runtime.heaven.dev/docs/sandboxes#outbound).
 
-## Computers
+### Limit spending
+
+To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `300, "memory"` after the outbound option in `createDetached` at creation. Use the files mode with nested VMs.
+
+Use `budgetMicros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.
+
+## Legacy Computers
+
+The following methods use the original Pools service and its own credentials.
+Project keys work with the sandbox API above. If you still use Computers,
+[export your work](https://pools.heaven.dev/docs/snapshots#export) before
+the service closes on December 23, 2026.
 
 ```java
 import dev.heaven.sdk.*;
@@ -164,25 +189,7 @@ for (Computer c : heaven.computers().all(ComputerFilter.builder().pool("web").st
 heaven.computers().delete(java.util.List.of(created.computerId()), null);
 ```
 
-Computer names have 3 to 58 characters. A prefix of digits followed by a hyphen is reserved for [web ports](https://heaven.dev/docs/websites#development-ports).
-
-[`examples/Quickstart.java`](examples/Quickstart.java) creates a Computer,
-waits for it, runs a command in it and deletes it. It deletes only the
-Computer it made, by its ID; a name already taken is refused and nothing is
-deleted. Its key needs four commands, and the `heaven` program prints one
-that holds just those:
-
-```sh
-heaven api-key create --label quickstart --command create --command 'operation view' --command exec --command delete
-```
-
-Run it from source against the built jar:
-
-```sh
-mvn -q package dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/classpath.txt
-HEAVEN_API_KEY=heaven1... java -cp "$(cat target/classpath.txt):target/heaven-sdk-0.6.0.jar" \
-  examples/Quickstart.java my-first-box --pool web
-```
+Computer names have 3 to 58 characters. A prefix of digits followed by a hyphen is reserved for [web ports](https://pools.heaven.dev/docs/websites#development-ports).
 
 | Method | Request | Answers |
 | --- | --- | --- |
@@ -205,7 +212,7 @@ Heaven adds is there before the SDK names it. Numbers keep their precision
 (a whole number past a `long` is a `BigInteger`). `create` makes one
 Computer; for `count`, `names` or `dry_run`, and for every other command,
 use `command()` with the fields as the
-[command reference](https://heaven.dev/docs/reference/commands) names them:
+[command reference](https://pools.heaven.dev/docs/reference/commands) names them:
 
 ```java
 heaven.command("pool rename", Map.of("pool", "web", "name", "www"));
@@ -217,7 +224,7 @@ heaven.command("pool view", Map.of("pool", "web")).dataMap();
 `heaven` program does, and sends each command to its route, so a command
 added to Heaven works without a new SDK release.
 
-## Exec
+### Exec
 
 `exec` runs one command as `ssh NAME CMD` does, within the lobby's 30
 seconds and 1 MiB of output. A non-zero exit is the answer
@@ -226,7 +233,7 @@ the lobby sends as `null`, is zero bytes. `stdin` up to 1 MiB goes in the
 JSON body; more is sent as the request body. A longer job starts itself in
 the background (`nohup CMD >LOG 2>&1 &`) and is checked with another `exec`.
 
-### Streamed
+#### Streamed
 
 `execStream` gives the output as the command writes it, standard output
 and standard error apart, for commands that run longer than 30 seconds
@@ -256,7 +263,7 @@ try (ExecStream run = heaven.execStream("blog", "make test")) {
   the exit status ends the request, which stops the command.
 - It waits up to `streamTimeout` (61 minutes), not `requestTimeout`.
 
-## Files
+### Files
 
 `files()` copies a file into a Computer or out of one, as `scp` does: as
 the user commands run as, with the `exec` command, in a running Computer.
@@ -296,7 +303,7 @@ What is sent again after a lost connection or Heaven's `busy`,
 | A download to an `OutputStream` | only while no byte has arrived |
 | A download to a `Path` | from the start |
 
-## Waiting
+### Waiting
 
 `waitFor(id, timeout)` asks the lobby to wait, up to 10 minutes a request,
 and answers the operation once it finishes. When the deadline comes first,
@@ -306,7 +313,7 @@ still `accepted`: check `done()` and `ok()`. Any other `unknown`, and an
 answer that was lost, cut short or not Heaven's, is thrown rather than
 taken as a state. Waiting only reads.
 
-## Errors
+### Errors
 
 A refusal throws `HeavenException`. `kind()` is Heaven's kind (constants
 on `HeavenException`: `NOT_FOUND`, `CONFLICT`, `PAYMENT_REQUIRED`, ...),
@@ -329,10 +336,10 @@ try {
 A delete that some Computers refuse is not thrown: each refused Computer's
 `error()` is in `failed()`.
 
-## Retries and request IDs
+### Retries and request IDs
 
 A change that takes a request ID (`create`, `delete`, `restart`, the
-snapshot changes and purchases: [HTTP API guide](https://heaven.dev/docs/reference/retries))
+snapshot changes and purchases: [HTTP API guide](https://pools.heaven.dev/docs/reference/retries))
 always carries one as its `Idempotency-Key`: yours, or one the SDK makes.
 The answer and any error carry it. Sending the change again with the same
 ID answers the first attempt and never makes a second Computer, operation
@@ -365,7 +372,7 @@ A change without a request ID whose answer is lost, cut short or not
 Heaven's throws `unknown` and is never sent again. A command in `exec` may
 have run, so check inside the Computer before repeating it.
 
-## Timeouts
+### Timeouts
 
 | Setting | Default | Why |
 | --- | --- | --- |
@@ -374,7 +381,7 @@ have run, so check inside the Computer before repeating it.
 | `streamTimeout` | 61 min | `execStream`'s whole stream: the lobby stops a streamed command after an hour, and the minute more lets its last line arrive |
 | an operation wait | its timeout plus 30 s a request | the lobby holds the request while it waits |
 
-## The credential
+### The credential
 
 - The key goes only to the client's origin, over HTTPS. `http://` is
   refused except to a loopback address (tests).
@@ -385,7 +392,7 @@ have run, so check inside the Computer before repeating it.
 - `toString()` shows the origin, never the key; a `CreateRequest` never
   shows its setup script.
 
-## Not in this version
+### Not in this version
 
 - `export`.
 - Live reads (`/v1/events`) and the operation stream.
@@ -398,7 +405,7 @@ have run, so check inside the Computer before repeating it.
 ```sh
 mvn test                        # the SDK against a stand-in lobby on a loopback port
 scripts/check-consumer.sh       # installs the jar into a throwaway repository, then builds and runs
-                                # consumer/ and examples/Quickstart.java against it
+                                # consumer/ and examples/LegacyComputers.java against it
 ```
 
 The stand-in's answers in `src/test/resources/fixtures` are copied from the
@@ -407,7 +414,3 @@ lobby's own (`web/apps/docs/generated/responses.json`). In this repository
 commands take a request ID differ from the lobby's (`tests/api_routes.json`,
 `internal/commandinput/request_id_commands.json`); copy them again then. No
 test uses a real key or reaches Heaven.
-
-To [pause after five quiet minutes](https://runtime.heaven.dev/docs/sandboxes#idle), pass `300, "memory"` after the outbound option in `createDetached` at creation. Use the files mode with nested VMs.
-
-Use `budgetMicros` at creation to [cap lifetime sandbox compute](https://runtime.heaven.dev/docs/spending#sandbox-cap) in US microdollars. Each run must fit the remaining amount.

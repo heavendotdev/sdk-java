@@ -2,7 +2,7 @@
 # Builds and tests the SDK, installs it into a throwaway local Maven
 # repository, then builds a separate program (consumer/) that depends on the
 # installed artifact and resolves Jackson transitively, and runs it and
-# examples/Quickstart.java against a stand-in lobby on a loopback port.
+# examples/LegacyComputers.java against a stand-in lobby on a loopback port.
 # Nothing leaves the machine but Maven's downloads; no key is used.
 #
 #   sdk/java/scripts/check-consumer.sh        (MVN=/path/to/mvn to choose Maven)
@@ -26,7 +26,7 @@ echo "== build, test and install the SDK"
 echo "== build the consumer against the installed artifact"
 "$MVN" -B -q "$REPO" -f consumer/pom.xml package dependency:build-classpath -Dmdep.outputFile="$WORK/consumer.cp"
 CP=$(cat "$WORK/consumer.cp")
-case "$CP" in *"/dev/heaven/heaven-sdk/0.6.0/heaven-sdk-0.6.0.jar"*) ;; *) echo "the consumer did not resolve the installed SDK: $CP"; exit 1 ;; esac
+case "$CP" in *"/dev/heaven/heaven-sdk/0.7.0/heaven-sdk-0.7.0.jar"*) ;; *) echo "the consumer did not resolve the installed SDK: $CP"; exit 1 ;; esac
 case "$CP" in *"jackson-databind-2.18.12.jar"*) ;; *) echo "the consumer did not resolve Jackson transitively: $CP"; exit 1 ;; esac
 
 echo "== start a stand-in lobby"
@@ -41,8 +41,8 @@ case "$URL" in http://127.0.0.1:*) ;; *) echo "the lobby did not start"; cat "$W
 echo "== run the consumer"
 java -cp "consumer/target/classes:$CP" example.Main "$URL"
 
-echo "== run examples/Quickstart.java from source against the installed jar"
-HEAVEN_API_KEY=heaven1-dummy-key java -cp "$CP" examples/Quickstart.java quickstart-box --pool web --base-url "$URL"
+echo "== run examples/LegacyComputers.java from source against the installed jar"
+HEAVEN_API_KEY=heaven1-dummy-key java -cp "$CP" examples/LegacyComputers.java quickstart-box --pool web --base-url "$URL"
 
 exec 3>&-
 wait "$LOBBY_PID" || true

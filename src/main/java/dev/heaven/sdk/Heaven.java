@@ -30,19 +30,20 @@ import java.util.concurrent.TimeoutException;
 import java.util.zip.GZIPInputStream;
 
 /**
- * A client for Heaven's HTTPS command API ({@code docs/API.md}).
+ * A client for running commands in Heaven sandboxes. Use {@link #sandboxes()} with a CLI sign-in or project key.
  *
  * <pre>{@code
- * Heaven heaven = Heaven.fromEnvironment(); // HEAVEN_API_KEY; HEAVEN_DOMAIN or heaven.dev
- * Created c = heaven.computers().createAndWait(
- *         CreateRequest.builder().name("blog").pool("web").build(), Duration.ofMinutes(5));
- * ExecResult r = heaven.exec("blog", "uname -a");
+ * var api = Heaven.fromEnvironment().sandboxes();
+ * try (var box = api.create(null, null, 60, Duration.ofMinutes(1))) {
+ *     var job = box.execDetached("uname -s", null);
+ *     var result = box.result(job.job()).waitFor(Duration.ofMinutes(1));
+ *     System.out.print(result.text());
+ * }
  * }</pre>
  *
- * <p>Typed methods cover Computers ({@link #computers()}), operations
- * ({@link #operations()}) and {@link #exec}. {@link #command} sends any other
- * command by its catalog name, routed by the catalog {@code GET /v1/command/}
- * answers.
+ * <p>The Computer API ({@link #computers()}, {@link #operations()},
+ * {@link #exec} and {@link #command}) and the following retry rules
+ * apply to legacy pools.
  *
  * <p>Retries follow docs/API.md, "Retries". A read, or a change sent with a
  * request ID, is sent again (up to {@code maxRetries} more times) after a lost
@@ -61,7 +62,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.6.0";
+    public static final String VERSION = "0.7.0";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -85,6 +86,7 @@ public final class Heaven {
             504, HeavenException.UNAVAILABLE);
 
     private final String apiKey;
+    private final String loginProject;
     private final URI origin;
     final Duration requestTimeout;
     private final Duration sandboxFileTimeout;
@@ -104,8 +106,17 @@ public final class Heaven {
         void sleep(Duration d) throws InterruptedException;
     }
 
-    private Heaven(Builder b) {
-        String key = b.apiKey != null ? b.apiKey : System.getenv("HEAVEN_API_KEY");
+    Heaven(Builder b, Map<String, String> env) {
+        String key = b.apiKey != null ? b.apiKey : env.get("HEAVEN_API_KEY");
+        String base = b.baseUrl;
+        if (key == null && base == null && b.domain == null) {
+            ProjectLogin login = ProjectLogin.read(env);
+            key = login.token;
+            base = "https://" + login.host;
+            loginProject = login.project;
+        } else {
+            loginProject = null;
+        }
         if (key == null || key.isEmpty()) {
             throw new IllegalArgumentException("No credential: set HEAVEN_API_KEY or pass apiKey().");
         }
@@ -113,9 +124,8 @@ public final class Heaven {
             throw new IllegalArgumentException("The credential holds a character a header cannot carry.");
         }
         this.apiKey = key;
-        String base = b.baseUrl;
         if (base == null) {
-            String domain = b.domain != null ? b.domain : System.getenv("HEAVEN_DOMAIN");
+            String domain = b.domain != null ? b.domain : env.get("HEAVEN_DOMAIN");
             base = "https://" + (domain == null || domain.isEmpty() ? DEFAULT_DOMAIN : domain);
         }
         this.origin = checkedOrigin(base);
@@ -132,7 +142,7 @@ public final class Heaven {
                 .build();
     }
 
-    /** A client from HEAVEN_API_KEY, and HEAVEN_DOMAIN or heaven.dev, with the default timeouts. */
+    /** A client from HEAVEN_API_KEY and HEAVEN_DOMAIN. Without a key, sandbox requests use the project saved by hvn auth login. */
     public static Heaven fromEnvironment() {
         return builder().build();
     }
@@ -667,7 +677,18 @@ public final class Heaven {
     URI uri(Call c) {
         String path = checkedPath(c.path);
         String s = origin + path;
-        if (c.query != null && !c.query.isEmpty()) s += "?" + encodeQuery(c.query);
+        Map<String, Object> query = c.query;
+        if (loginProject != null) {
+            if (!Sandboxes.isProjectRoute(path)) {
+                throw new IllegalArgumentException("Use an API key for calls outside the signed-in project.");
+            }
+            if (query != null && !loginProject.equals(query.getOrDefault("project", loginProject))) {
+                throw new IllegalArgumentException("Choose the project with hvn project use.");
+            }
+            query = query == null ? new LinkedHashMap<>() : new LinkedHashMap<>(query);
+            query.put("project", loginProject);
+        }
+        if (query != null && !query.isEmpty()) s += "?" + encodeQuery(query);
         URI u = URI.create(s);
         if (!Objects.equals(u.getScheme(), origin.getScheme()) || !Objects.equals(u.getRawAuthority(), origin.getRawAuthority())) {
             throw new IllegalArgumentException(c.path + " would leave " + origin + ".");
@@ -858,7 +879,7 @@ public final class Heaven {
         }
 
         public Heaven build() {
-            return new Heaven(this);
+            return new Heaven(this, System.getenv());
         }
     }
 }

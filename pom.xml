@@ -6,11 +6,11 @@
 
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
   <packaging>jar</packaging>
 
   <name>Heaven Java SDK</name>
-  <description>A client for Heaven's HTTPS command API</description>
+  <description>Fast, reliable, and cheap sandboxes for coding agents.</description>
 
   <url>https://heaven.dev</url>
   <licenses>

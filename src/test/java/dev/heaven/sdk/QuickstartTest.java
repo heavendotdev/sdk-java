@@ -21,7 +21,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** examples/Quickstart.java, compiled as a consumer would and run start to end against a lobby that keeps what it is told. */
+/** Compile both examples as a consumer would and exercise the legacy Computer lifecycle. */
 class QuickstartTest {
     static Method run;
 
@@ -29,10 +29,11 @@ class QuickstartTest {
     static void compile(@TempDir Path out) throws Exception {
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         int status = javac.run(null, null, null, "-Xlint:all", "-Werror", "-d", out.toString(),
-                "-cp", System.getProperty("java.class.path"), Path.of("examples/Quickstart.java").toString());
-        assertEquals(0, status, "examples/Quickstart.java compiles");
+                "-cp", System.getProperty("java.class.path"), Path.of("examples/Quickstart.java").toString(),
+                Path.of("examples/LegacyComputers.java").toString());
+        assertEquals(0, status, "both examples compile");
         URLClassLoader loader = new URLClassLoader(new URL[] {out.toUri().toURL()}, QuickstartTest.class.getClassLoader());
-        run = loader.loadClass("Quickstart").getMethod("run", Heaven.class, String.class, String.class, boolean.class, PrintStream.class);
+        run = loader.loadClass("LegacyComputers").getMethod("run", Heaven.class, String.class, String.class, boolean.class, PrintStream.class);
     }
 
     static Heaven client(FakeHeaven fake) {
