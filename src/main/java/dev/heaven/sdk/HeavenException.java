@@ -1,144 +1,102 @@
 package dev.heaven.sdk;
 
+import java.util.Map;
+
 /**
- * A refusal from Heaven, or a request whose outcome the client could not
- * learn.
+ * A request that Heaven refused, or one that got no usable answer.
  *
- * <p>{@link #error()} holds the refusal as the lobby sent it. Branch on
- * {@link #kind()} (the constants below); show {@link #getMessage()}.
+ * <p>Branch on {@link #code()}. Show {@link #getMessage()}, whose wording can
+ * change. Heaven can add codes, so keep a default branch. These codes come
+ * from the SDK itself:
  *
- * <p>Two kinds also come from the client when no answer could be read:
- * {@link #UNKNOWN} for a change that may have been done (send it again with
- * the same {@link #requestId()}, or check first when it has none), and
- * {@link #UNAVAILABLE} for a read or for a request that never reached
- * Heaven. Those have {@link #status()} 0. {@link #REDIRECT} is a 3xx answer,
- * which is never followed.
+ * <ul>
+ * <li>{@code no_answer}: no usable answer arrived.
+ * <li>{@code interrupted}: your thread was interrupted. Its interrupt flag is
+ *     still set.
+ * <li>{@code sandbox_failed} and {@code job_failed}: a wait ended without the
+ *     result it was for.
+ * <li>{@code timeout}: the wait took too long.
+ * <li>{@code cleanup_failed}: a new sandbox did not start and could not be
+ *     deleted.
+ * </ul>
  */
 public class HeavenException extends RuntimeException {
-    private static final long serialVersionUID = 1L;
+    private static final long serialVersionUID = 2L;
 
-    /** 400: a wrong field, value, size or syntax. */
-    public static final String INVALID = "invalid";
-    /** 401: no credential, or one expired or revoked. */
-    public static final String UNAUTHENTICATED = "unauthenticated";
-    /** 402: payment first; {@link #url()} is the page that pays it. */
-    public static final String PAYMENT_REQUIRED = "payment_required";
-    /** 403: the credential may not do this. */
-    public static final String DENIED = "denied";
-    /** 404: nothing by that name that you may reach. */
-    public static final String NOT_FOUND = "not_found";
-    /** 409: the state refuses it, or a request ID was reused for a different request. */
-    public static final String CONFLICT = "conflict";
-    /** 409: the pool, its storage or its host is full. */
-    public static final String OVER_CAPACITY = "over_capacity";
-    /** 429: not accepted, nothing changed; send it again shortly. */
-    public static final String BUSY = "busy";
-    /** 429: not accepted; send it again after {@link #retryAfter()}. */
-    public static final String RATE_LIMITED = "rate_limited";
-    /** 503: refused before anything changed, for a reason that passes. */
-    public static final String UNAVAILABLE = "unavailable";
-    /** 503, or no answer: the outcome is not established, which never means failed. */
-    public static final String UNKNOWN = "unknown";
-    /** A 3xx answer from the origin, not followed. Only the client makes it. */
-    public static final String REDIRECT = "redirect";
+    private final String code;
+    private final Integer status;
+    private final transient Map<String, Object> details;
+    private final String idempotencyKey;
+    private String run;
+    private String job;
 
-    private final transient ApiError error;
-    private String pollId;
-    private final int status;
-    private final String heavenRequestId;
-    // Whether the lobby itself sent this error object, as opposed to the
-    // client making it for an answer lost, cut short or not Heaven's.
-    private final boolean fromHeaven;
-
-    public HeavenException(ApiError error, int status, String heavenRequestId) {
-        this(error, status, heavenRequestId, true);
-    }
-
-    HeavenException(ApiError error, int status, String heavenRequestId, boolean fromHeaven) {
-        super(error.message());
-        this.error = error;
+    HeavenException(String code, String message, Integer status, Map<String, Object> details, String idempotencyKey) {
+        super(message);
+        this.code = code;
         this.status = status;
-        this.heavenRequestId = heavenRequestId;
-        this.fromHeaven = fromHeaven;
+        this.details = details;
+        this.idempotencyKey = idempotencyKey;
+        this.run = Fields.str(details, "run");
+        this.job = Fields.str(details, "job");
+    }
+
+    /** Name what a read was about. */
+    void about(String run, String job) {
+        if (run != null) this.run = run;
+        if (job != null) this.job = job;
+    }
+
+    /** Why it failed, such as {@code insufficient_credit}. */
+    public String code() { return code; }
+
+    /** The HTTP status, or null when no answer arrived. */
+    public Integer status() { return status; }
+
+    /** The option or field that is wrong, or null. */
+    public String field() { return text("field"); }
+
+    /** The permission that the key lacks, or null. */
+    public String permission() { return text("permission"); }
+
+    /** The state that ruled the request out, or null. */
+    public String state() { return text("state"); }
+
+    /** The run to look at, or null. */
+    public String run() { return run; }
+
+    /** The ID of the command to look at, or null. */
+    public String job() { return job; }
+
+    /** The limit that was hit, or null. */
+    public Long limit() { return number("limit"); }
+
+    /** How much credit is missing, in millionths of a US dollar, or null. */
+    public Long missingMicros() { return number("missing_micros"); }
+
+    /**
+     * Seconds, or null. When set, nothing is wrong with the request. The SDK
+     * sent it again after this wait, and it was still refused.
+     */
+    public Integer retryAfterSeconds() {
+        return details == null ? null : Fields.integerOrNull(details, "retry_after_seconds");
     }
 
     /**
-     * Whether Heaven's lobby sent this refusal as its JSON error. False when
-     * the client made it: no answer, an answer cut short or garbled, a
-     * proxy's page, or a redirect.
+     * The key that the change was sent with, or null. Send the same change
+     * with it again and it is never done twice.
      */
-    public boolean fromHeaven() {
-        return fromHeaven;
+    public String idempotencyKey() { return idempotencyKey; }
+
+    private String text(String name) {
+        return details == null ? null : Fields.str(details, name);
     }
 
-    /** The refusal as the lobby sent it, or as the client made it. */
-    public ApiError error() {
-        return error;
-    }
-
-    public String kind() {
-        return error.kind();
-    }
-
-    /** Whether this is the given kind, such as {@link #NOT_FOUND}. */
-    public boolean is(String kind) {
-        return error.kind().equals(kind);
-    }
-
-    /**
-     * Whether the change may or may not have been done: Heaven's
-     * {@code unknown}, or a change whose answer was lost. Send the same
-     * change again with {@link #requestId()} when it has one; otherwise
-     * read what it changes first.
-     */
-    public boolean isUnknownOutcome() {
-        return is(UNKNOWN);
-    }
-
-    /** The HTTP status, or 0 when no answer arrived. */
-    public int status() {
-        return status;
-    }
-
-    /** The change's request ID, or null. */
-    public String requestId() {
-        return error.requestId();
-    }
-
-    /** The operation to read before repeating the work, or null. */
-    public String operationId() {
-        return error.operationId() != null ? error.operationId() : pollId;
-    }
-
-    void polling(String id) {
-        this.pollId = id;
-    }
-
-    /** The page that fixes it, such as Stripe's for {@code payment_required}, or null. */
-    public String url() {
-        return error.url();
-    }
-
-    /** The command the message suggests, or null. */
-    public ApiError.ErrorAction action() {
-        return error.action();
-    }
-
-    /** Seconds to wait before sending it again, or null. */
-    public Integer retryAfter() {
-        return error.retryAfter();
-    }
-
-    /**
-     * The {@code Heaven-Request-Id} header, to quote to support. It is a
-     * request ID to retry with only when the command takes one.
-     */
-    public String heavenRequestId() {
-        return heavenRequestId;
+    private Long number(String name) {
+        return details == null ? null : Fields.longOrNull(details, name);
     }
 
     @Override
     public String toString() {
-        return "HeavenException{kind=" + kind() + ", status=" + status + ", message=" + getMessage() + "}";
+        return getClass().getName() + ": " + getMessage() + " (" + code + ")";
     }
 }

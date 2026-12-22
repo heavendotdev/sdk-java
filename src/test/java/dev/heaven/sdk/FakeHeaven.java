@@ -2,7 +2,6 @@ package dev.heaven.sdk;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -11,6 +10,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,16 +21,34 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.function.Function;
-import java.util.zip.GZIPOutputStream;
 
 /**
- * A stand-in for Heaven's lobby on a loopback port. It records each request
- * and answers from a script (one reply per request, in order) or, once the
- * script is used up, from {@code fallback}.
+ * A stand-in for Heaven on a loopback port. It records each request and
+ * answers from a script (one reply per request, in order) or, once the script
+ * is used up, from {@code fallback}. Its clients never sleep: a wait moves
+ * {@code now} on.
  */
 final class FakeHeaven implements AutoCloseable {
+    static {
+        // Without it each answer takes 40 ms longer.
+        System.setProperty("sun.net.httpserver.nodelay", "true");
+    }
+
+    static final Reply DELETED = sandbox("deleted");
+
+    /** Seconds since the test began, as the client sees them. */
+    volatile double now;
     /** One request as the fake saw it. */
-    record Seen(String method, String path, Map<String, List<String>> query, Map<String, String> headers, byte[] body) {
+    record Seen(String method, String path, Map<String, List<String>> query, Map<String, String> headers, byte[] body, double at) {
+        String line() {
+            String wait = one("wait_seconds");
+            return method + " " + path + (wait == null ? "" : "?wait_seconds=" + wait);
+        }
+
+        String key() {
+            return header("Idempotency-Key");
+        }
+
         Map<String, Object> json() {
             return Fields.map(Json.parse(new String(body, StandardCharsets.UTF_8)));
         }
@@ -47,27 +65,33 @@ final class FakeHeaven implements AutoCloseable {
 
     /** One answer: a status, a body and headers; or a dropped or cut-short connection. */
     record Reply(int status, byte[] body, Map<String, String> headers, boolean drop, boolean cutShort) {
-        Reply header(String k, String v) {
-            Map<String, String> h = new LinkedHashMap<>(headers);
-            h.put(k, v);
-            return new Reply(status, body, h, drop, cutShort);
+        Object parsed() {
+            return Json.parse(new String(body, StandardCharsets.UTF_8));
         }
     }
 
-    static Reply ok(Object data) {
-        Map<String, Object> env = new LinkedHashMap<>();
-        env.put("version", 1);
-        env.put("data", data);
-        return json(200, env);
+    static Reply refusal(int status, String code, Object... details) {
+        var error = fields("code", code, "message", "It says why.");
+        error.putAll(fields(details));
+        return json(status, Map.of("error", error));
     }
 
-    static Reply refusal(int status, Map<String, Object> error) {
-        Map<String, Object> env = new LinkedHashMap<>();
-        env.put("version", 1);
-        env.put("error", error);
-        Reply r = json(status, env);
-        if (error.get("retry_after") != null) r = r.header("Retry-After", String.valueOf(error.get("retry_after")));
-        return r;
+    static Reply sandbox(String state, Object... more) {
+        var box = fields("sandbox", "s", "name", "web", "state", state, "run", "r", "labels", Map.of(), "created_at", "2026-12-21T17:20:04Z");
+        box.putAll(fields(more));
+        return json(200, box);
+    }
+
+    static Reply job(String state, Object... more) {
+        var job = fields("sandbox", "s", "job", "j", "state", state, "encoding", "utf-8", "stdout", "", "stderr", "", "truncated", false, "next", "0.0");
+        job.putAll(fields(more));
+        return json(200, job);
+    }
+
+    static Map<String, Object> fields(Object... pairs) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) out.put((String) pairs[i], pairs[i + 1]);
+        return out;
     }
 
     static Reply json(int status, Object body) {
@@ -89,7 +113,6 @@ final class FakeHeaven implements AutoCloseable {
     final List<Seen> seen = Collections.synchronizedList(new ArrayList<>());
     private final Deque<Reply> script = new ArrayDeque<>();
     private volatile Function<Seen, Reply> fallback = s -> raw(500, "no reply scripted", "text/plain");
-    volatile boolean gzipAnswers;
     private final HttpServer server;
 
     FakeHeaven(Reply... replies) {
@@ -113,6 +136,29 @@ final class FakeHeaven implements AutoCloseable {
         return this;
     }
 
+    Heaven client() {
+        return client(3);
+    }
+
+    Heaven client(int maxRetries) {
+        var client = Heaven.builder().apiKey("project-key").baseUrl(url()).maxRetries(maxRetries).build();
+        client.clock = clock();
+        return client;
+    }
+
+    Heaven.Clock clock() {
+        return new Heaven.Clock() {
+            @Override
+            public long nanos() { return (long) (now * 1e9); }
+
+            @Override
+            public void sleep(Duration d) throws InterruptedException {
+                if (Thread.interrupted()) throw new InterruptedException();
+                now += d.toNanos() / 1e9;
+            }
+        };
+    }
+
     String url() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
@@ -121,9 +167,9 @@ final class FakeHeaven implements AutoCloseable {
         return seen.get(seen.size() - 1);
     }
 
-    List<String> paths() {
+    List<String> lines() {
         synchronized (seen) {
-            return seen.stream().map(Seen::path).toList();
+            return seen.stream().map(Seen::line).toList();
         }
     }
 
@@ -134,7 +180,7 @@ final class FakeHeaven implements AutoCloseable {
         }
         Map<String, String> headers = new LinkedHashMap<>();
         ex.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), v.get(0)));
-        Seen s = new Seen(ex.getRequestMethod(), ex.getRequestURI().getRawPath(), parseQuery(ex.getRequestURI().getRawQuery()), headers, body);
+        Seen s = new Seen(ex.getRequestMethod(), ex.getRequestURI().getRawPath(), parseQuery(ex.getRequestURI().getRawQuery()), headers, body, now);
         seen.add(s);
         Reply r;
         synchronized (script) {
@@ -148,15 +194,6 @@ final class FakeHeaven implements AutoCloseable {
         }
         byte[] out = r.body();
         Map<String, String> h = new LinkedHashMap<>(r.headers());
-        if (gzipAnswers && !r.cutShort()) {
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            try (GZIPOutputStream gz = new GZIPOutputStream(buf)) {
-                gz.write(out);
-            }
-            out = buf.toByteArray();
-            h.put("Content-Encoding", "gzip");
-        }
-        h.putIfAbsent("Heaven-Request-Id", "req-from-fake");
         h.forEach((k, v) -> ex.getResponseHeaders().set(k, v));
         if (r.cutShort()) {
             ex.sendResponseHeaders(r.status(), out.length + 1000L);

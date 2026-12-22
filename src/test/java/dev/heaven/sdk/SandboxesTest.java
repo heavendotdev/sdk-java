@@ -1,335 +1,340 @@
 package dev.heaven.sdk;
 
-import static dev.heaven.sdk.FakeHeaven.json;
+import static dev.heaven.sdk.FakeHeaven.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 class SandboxesTest {
-    static final FakeHeaven.Reply RUNNING = json(200, Map.of("sandbox", "s", "ticket", "t", "phase", "running"));
-    static final FakeHeaven.Reply QUEUED = json(202, Map.of("sandbox", "s", "ticket", "t", "phase", "queued", "pending", true));
-    static final FakeHeaven.Reply CLOSED = json(200, Map.of("sandbox", "s", "ticket", "t", "phase", "closed", "outcome", "destroyed"));
+    private static final Reply LOST = refusal(403, "permission_missing");
 
-    private Sandboxes api(FakeHeaven fake) {
-        return Heaven.builder().baseUrl(fake.url()).apiKey("project-test").build().sandboxes();
+    private static SandboxOptions options() {
+        return new SandboxOptions();
     }
 
-    /** A status for sandbox s. A 202 is pending. Extra fields come in name, value pairs. */
-    static FakeHeaven.Reply state(int code, String ticket, String phase, String... extra) {
-        Map<String, Object> m = new LinkedHashMap<>(Map.of("sandbox", "s", "ticket", ticket, "phase", phase));
-        for (int i = 0; i < extra.length; i += 2) m.put(extra[i], extra[i + 1]);
-        if (code == 202) m.put("pending", true);
-        return json(code, m);
+    /** The same answer to each kind of request. */
+    private static Function<Seen, Reply> answers(Reply post, Reply get, Reply delete) {
+        return r -> switch (r.method()) {
+            case "GET" -> get;
+            case "DELETE" -> delete;
+            default -> post;
+        };
     }
 
-    static String line(FakeHeaven.Seen s) {
-        return s.method() + " " + s.path();
-    }
-
-    @Test void timeoutCancelAndReconnect() {
-        try (var fake = new FakeHeaven(QUEUED, QUEUED, CLOSED, json(403, Map.of("error", "other project", "code", "forbidden")), CLOSED)) {
-            var api = api(fake);
-            var box = api.createDetached("demo", "small", 60, "create-1", true, "a".repeat(64), "b".repeat(64));
-            var create = fake.last();
-            assertEquals("Bearer project-test", create.header("authorization"));
-            assertEquals("POST /v1/sandboxes", line(create));
-            assertEquals(Map.of("name", "demo", "size", "small", "seconds", 60,
-                    "nested", true, "template", "a".repeat(64), "template_digest", "b".repeat(64)), create.json());
-            assertEquals("create-1", create.header("idempotency-key"));
-            var timeout = assertThrows(HeavenException.class, () -> box.waitFor(Duration.ZERO));
-            assertEquals("timeout", timeout.kind());
-            assertEquals("t", timeout.operationId());
-            api.ticket(box.ticket()).cancel();
-            assertEquals("GET /v1/sandbox-tickets/t", line(fake.seen.get(1)));
-            var cancel = fake.last();
-            assertEquals("POST /v1/sandbox-tickets/t/cancel", line(cancel));
-            assertEquals(Map.of(), cancel.json());
-            assertNotNull(cancel.header("idempotency-key"));
-            assertEquals("forbidden", assertThrows(HeavenException.class, () -> api.connect("other")).kind());
-            assertEquals("GET /v1/sandboxes/other", line(fake.last()));
-            assertEquals("sandbox_failed", assertThrows(HeavenException.class, api::create).kind());
+    @Test
+    void createSendsWhatWasSetAndWaitsForItsOwnRun() {
+        try (var fake = new FakeHeaven(sandbox("queued", "run", "r1"), sandbox("starting", "run", "r1"), sandbox("running", "run", "r1"))) {
+            var box = fake.client().sandboxes().create(options().name("web").size("small").stopAfterSeconds(60).idleTimeoutSeconds(0)
+                    .labels(Map.of("team", "web")).budgetMicros(5).outbound("off").idempotencyKey("k"));
+            assertEquals(List.of("running", "2026-12-21T17:20:04Z"), List.of(box.state(), box.createdAt()));
+            assertEquals(Map.of("name", "web", "size", "small", "stop_after_seconds", 60, "idle_timeout_seconds", 0,
+                    "labels", Map.of("team", "web"), "budget_micros", 5, "outbound", "off"), fake.seen.get(0).json());
+            assertEquals("k", fake.seen.get(0).key());
+            assertEquals(List.of("POST /v2/sandboxes", "GET /v2/runs/r1?wait_seconds=20", "GET /v2/runs/r1?wait_seconds=20"), fake.lines());
+            assertEquals(List.of(0.0, 0.0, 0.25), fake.seen.stream().map(Seen::at).toList());
         }
     }
 
-    @Test void commandsFilesLogsPreviewsAndCleanup() {
-        try (var fake = new FakeHeaven(QUEUED, RUNNING, FakeHeaven.DROP, json(202, Map.of("job", "j", "pending", true)),
-                json(200, Map.of("job", "j", "exit_code", 7, "output", "b2sK")),
-                json(200, Map.of("output", "/w==", "next", 2)), json(200, Map.of("bytes", 1)),
-                new FakeHeaven.Reply(200, new byte[]{-1}, Map.of(), false, false),
-                json(200, Map.of("name", "demo", "revision", 1)), json(200, Map.of("withdrawn", true)), CLOSED)) {
-            try (var box = api(fake).createAsync(null, null, null, Duration.ofSeconds(5)).join()) {
-                var job = box.execDetached("cmd", "j");
-                for (var exec : List.of(fake.seen.get(2), fake.seen.get(3))) {
-                    assertEquals("POST /v1/sandboxes/s/exec", line(exec));
-                    assertEquals("j", exec.header("idempotency-key"));
-                    assertEquals(Map.of("command", "cmd", "job", "j"), exec.json());
+    @Test
+    void updateSendsOnlyWhatChanges() {
+        try (var fake = new FakeHeaven(sandbox("running"), sandbox("running", "idle_timeout_seconds", 0))) {
+            var box = fake.client().sandboxes().get("s").update(options().idleTimeoutSeconds(0).idempotencyKey("k"));
+            assertEquals(0, ((Number) box.status().get("idle_timeout_seconds")).intValue());
+            assertEquals(List.of("PATCH /v2/sandboxes/s", "k", Map.of("idle_timeout_seconds", 0)),
+                    List.of(fake.last().line(), fake.last().key(), fake.last().json()));
+        }
+    }
+
+    @Test
+    void aSandboxThatDoesNotStartIsDeleted() {
+        var queued = sandbox("queued");
+        try (var fake = new FakeHeaven().fallback(answers(queued, queued, DELETED))) {
+            var e = assertThrows(SandboxTimeoutException.class, () -> fake.client().sandboxes().create(options().timeout(Duration.ofSeconds(3))));
+            assertTrue(e.getMessage().contains("so it was deleted"), e.getMessage());
+            assertEquals("DELETE /v2/sandboxes/s", fake.last().line());
+        }
+        try (var fake = new FakeHeaven().fallback(answers(queued, LOST, DELETED))) {
+            var e = assertThrows(HeavenException.class, () -> fake.client().sandboxes().create());
+            assertEquals(List.of("permission_missing", "r"), List.of(e.code(), e.run()));
+            assertEquals("DELETE /v2/sandboxes/s", fake.last().line());
+        }
+        try (var fake = new FakeHeaven().fallback(answers(queued, queued, LOST))) {
+            var e = assertThrows(HeavenException.class, () -> fake.client().sandboxes().create(options().timeout(Duration.ofSeconds(1))));
+            assertEquals(List.of("cleanup_failed", "r"), List.of(e.code(), e.run()));
+            assertTrue(e.getMessage().startsWith("Sandbox s did not start, and deleting it failed"), e.getMessage());
+        }
+    }
+
+    /** Interrupt {@code work} while Heaven holds the first request that uses {@code method}. */
+    private static HeavenException interrupt(FakeHeaven fake, Function<Seen, Reply> then, String method, Executable work) throws Exception {
+        var arrived = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        fake.fallback(r -> {
+            if (r.method().equals(method) && arrived.getCount() > 0) {
+                arrived.countDown();
+                try {
+                    interrupted.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
                 }
-                var result = box.result(job.job());
-                assertEquals("GET /v1/sandboxes/s/jobs/j", line(fake.last()));
-                assertEquals(7, result.exitCode());
-                assertEquals("ok\n", result.text());
-                assertArrayEquals(new byte[]{-1}, box.logs(job.job(), 1).output());
-                assertEquals("GET /v1/sandboxes/s/jobs/j/logs", line(fake.last()));
-                assertEquals("1", fake.last().one("offset"));
-                assertEquals(1, box.writeFile("/a b", new byte[]{-1}));
-                assertEquals("POST /v1/sandboxes/s/files", line(fake.last()));
-                assertEquals("application/octet-stream", fake.last().header("content-type"));
-                assertNotNull(fake.last().header("idempotency-key"));
-                assertArrayEquals(new byte[]{-1}, fake.last().body());
-                assertArrayEquals(new byte[]{-1}, box.readFile("/a b"));
-                assertEquals("GET /v1/sandboxes/s/files", line(fake.last()));
-                assertEquals("/a b", fake.last().one("path"));
-                box.preview(3000);
-                assertEquals("POST /v1/sandboxes/s/previews", line(fake.last()));
-                assertEquals(Map.of("port", 3000, "visibility", "private"), fake.last().json());
-                assertTrue(box.withdraw("demo", 1));
-                assertEquals("POST /v1/sandboxes/s/previews/withdraw", line(fake.last()));
-                assertEquals(Map.of("name", "demo", "revision", 1), fake.last().json());
             }
-            var delete = fake.last();
-            assertEquals("DELETE /v1/sandboxes/s", line(delete));
-            assertEquals(0, delete.body().length);
-            assertNull(delete.header("content-type"));
-            assertNotNull(delete.header("idempotency-key"));
-        }
-    }
-
-    @Test void projectStorageAndJobRetry() {
-        var storage = json(200, Map.of("storage", Map.of("quote", "price", "maximum", 20)));
-        try (var fake = new FakeHeaven(json(200, Map.of("selected", "p")), json(200, Map.of("available", 5)), RUNNING,
-                storage, storage, storage, FakeHeaven.DROP, json(202, Map.of("job", "j", "pending", true)))) {
-            var api = api(fake);
-            assertEquals("p", api.project().get("selected"));
-            assertEquals("GET /v1/project/", line(fake.last()));
-            assertEquals(5, api.wallet().get("available"));
-            assertEquals("GET /v1/project/wallet", line(fake.last()));
-            var box = api.connect("s");
-            box.storage("a b&c");
-            assertEquals("GET /v1/sandboxes/s/storage", line(fake.last()));
-            assertEquals("a b&c", fake.last().one("save"));
-            var quote = Fields.map(box.quote(90), "storage");
-            assertEquals("POST /v1/sandboxes/s/storage/quote", line(fake.last()));
-            assertEquals(20, quote.get("maximum"));
-            assertEquals(Map.of("seconds", 90), fake.last().json());
-            box.extend(Fields.str(quote, "quote"), "extend-1");
-            assertEquals("POST /v1/sandboxes/s/storage/extend", line(fake.last()));
-            assertEquals(Map.of("quote", "price"), fake.last().json());
-            assertEquals("extend-1", fake.last().header("idempotency-key"));
-            box.execDetached("true", null);
-            var job = fake.seen.get(6).json().get("job");
-            assertNotNull(job);
-            assertEquals(job, fake.seen.get(6).header("idempotency-key"));
-            assertEquals(line(fake.seen.get(6)), line(fake.seen.get(7)));
-            assertEquals(job, fake.seen.get(7).header("idempotency-key"));
-            assertEquals(job, fake.seen.get(7).json().get("job"));
-        }
-    }
-
-    @Test void namedDiskSnapshot() {
-        var ready = json(200, Map.of("snapshots", List.of(Map.of("snapshot", "base", "phase", "ready"))));
-        var removed = json(200, Map.of("snapshots", List.of(Map.of("snapshot", "base", "phase", "deleted"))));
-        try (var fake = new FakeHeaven(state(200, "t", "suspended"), ready, ready, RUNNING, removed)) {
-            var api = api(fake);
-            assertEquals("base", api.connect("s").snapshot("base", "save").get("snapshot"));
-            assertEquals("ready", api.snapshots().get(0).get("phase"));
-            api.createFromSnapshot("base");
-            assertEquals("deleted", api.deleteSnapshot("base", "remove").get("phase"));
-            assertEquals(Map.of("snapshot", "base", "source_ticket", "t"), fake.seen.get(1).json());
-            assertEquals(Map.of("snapshot", "base"), fake.seen.get(3).json());
-            assertEquals("DELETE /v1/snapshots/base", line(fake.seen.get(4)));
-        }
-    }
-
-    @Test void forkUsesTheStoppedTicketAndReturnsTheChild() {
-        try (var fake = new FakeHeaven(state(200, "t", "suspended", "persistence", "files"),
-                json(200, Map.of("sandbox", "copy", "ticket", "u", "phase", "running")))) {
-            var source = api(fake).connect("s");
-            var child = source.forkDetached("child", null, "op");
-            assertEquals("s", source.id());
-            assertEquals("copy", child.id());
-            var request = fake.seen.get(1);
-            assertEquals("POST /v1/sandboxes/s/fork", line(request));
-            assertEquals(Map.of("name", "child", "source_ticket", "t"), request.json());
-        }
-    }
-
-    @Test void lifecycleRoutesSendOnlyTheirFieldsAndDetachedModesDoNotPoll() {
-        try (var fake = new FakeHeaven(RUNNING, state(202, "t1", "stopping"), state(202, "t2", "suspending"),
-                state(202, "t3", "starting"), state(202, "t4", "resuming"), state(202, "t5", "deleting"),
-                state(202, "t5", "deleting"))) {
-            var box = api(fake).connect("s");
-            assertEquals("t1", box.stopDetached("stop-1").ticket());
-            assertEquals("t2", box.suspendDetached(null).ticket());
-            assertEquals("t3", box.startDetached("small", 120, "start-1").ticket());
-            assertEquals("t4", box.resumeDetached(null, null, null).ticket());
-            assertTrue(box.deleteDetached("delete-1").pending());
-            assertEquals("t5", box.destroyDetached("delete-1").ticket());
-            assertEquals(7, fake.seen.size());
-            var want = List.of(
-                    List.of("POST /v1/sandboxes/s/stop", Map.of(), "stop-1"),
-                    List.of("POST /v1/sandboxes/s/suspend", Map.of(), ""),
-                    List.of("POST /v1/sandboxes/s/start", Map.of("size", "small", "seconds", 120), "start-1"),
-                    List.of("POST /v1/sandboxes/s/resume", Map.of(), ""));
-            for (int i = 0; i < want.size(); i++) {
-                var seen = fake.seen.get(i + 1);
-                assertEquals(want.get(i).get(0), line(seen));
-                assertEquals(want.get(i).get(1), seen.json());
-                assertNotNull(seen.header("idempotency-key"));
-                if (!want.get(i).get(2).equals("")) assertEquals(want.get(i).get(2), seen.header("idempotency-key"));
+            return then.apply(r);
+        });
+        var thrown = new AtomicReference<Throwable>();
+        var flag = new AtomicReference<Boolean>();
+        var thread = new Thread(() -> {
+            try {
+                work.execute();
+            } catch (Throwable e) {
+                thrown.set(e);
             }
-            for (var delete : List.of(fake.seen.get(5), fake.seen.get(6))) {
-                assertEquals("DELETE /v1/sandboxes/s", line(delete));
-                assertEquals(0, delete.body().length);
-                assertEquals("delete-1", delete.header("idempotency-key"));
+            flag.set(Thread.currentThread().isInterrupted());
+        });
+        thread.start();
+        arrived.await();
+        thread.interrupt();
+        if (method.equals("POST")) interrupted.countDown();
+        thread.join();
+        interrupted.countDown();
+        assertTrue(flag.get(), "the interrupt was lost");
+        return assertInstanceOf(HeavenException.class, thrown.get());
+    }
+
+    @Test
+    void anInterruptedThreadLeavesNoSandboxBehind() throws Exception {
+        var queued = answers(sandbox("queued"), sandbox("queued"), DELETED);
+        for (String method : List.of("POST", "GET")) {
+            try (var fake = new FakeHeaven()) {
+                var e = interrupt(fake, queued, method, () -> fake.client().sandboxes().create());
+                assertEquals("interrupted", e.code());
+                assertEquals("DELETE /v2/sandboxes/s", fake.last().line(), method);
             }
         }
-    }
-
-    @Test void stopAndSuspendRequireTheirOwnPersistence() {
-        try (var fake = new FakeHeaven(RUNNING,
-                state(202, "t1", "stopping"), state(200, "t1", "closed", "outcome", "suspended", "persistence", "files"),
-                state(202, "t2", "suspending"), state(200, "t2", "closed", "outcome", "suspended", "persistence", "files"),
-                state(200, "t3", "closed", "outcome", "suspended"),
-                state(202, "t4", "stopping"), state(200, "t4", "closed", "outcome", "suspended", "persistence", "memory"),
-                state(200, "t2", "closed", "outcome", "suspended", "persistence", "files"),
-                state(202, "t5", "suspending"), state(200, "t5", "closed", "outcome", "suspended", "persistence", "memory"),
-                state(200, "t5", "suspended", "persistence", "memory"))) {
-            var api = api(fake);
-            var box = api.connect("s");
-            var stopped = box.stop();
-            assertEquals("files", stopped.persistence());
-            assertEquals("GET /v1/sandbox-tickets/t1", line(fake.seen.get(2)));
-
-            var mismatch = assertThrows(HeavenException.class, box::suspend);
-            assertEquals("sandbox_failed", mismatch.kind());
-            assertEquals("t2", mismatch.operationId());
-            assertTrue(mismatch.getMessage().contains("t2") && mismatch.getMessage().contains("memory"));
-            assertEquals("files", mismatch.error().raw().get("persistence"));
-
-            var missing = assertThrows(HeavenException.class, box::suspend);
-            assertEquals("sandbox_failed", missing.kind());
-            assertEquals("t3", missing.operationId());
-            assertFalse(missing.error().raw().containsKey("persistence"));
-
-            var memoryForStop = assertThrows(HeavenException.class, box::stop);
-            assertEquals("t4", memoryForStop.operationId());
-            assertEquals("memory", memoryForStop.error().raw().get("persistence"));
-
-            var reconnected = api.ticket(mismatch.operationId());
-            assertEquals("GET /v1/sandbox-tickets/t2", line(fake.last()));
-            assertEquals("files", reconnected.persistence());
-
-            assertEquals("memory", box.suspend().persistence());
-            var saved = api.connect("s");
-            assertEquals("suspended", saved.phase());
-            assertEquals("memory", saved.persistence());
-
-            var changes = fake.seen.stream().filter(s -> !s.method().equals("GET")).map(SandboxesTest::line).toList();
-            assertEquals(List.of("POST /v1/sandboxes/s/stop", "POST /v1/sandboxes/s/suspend", "POST /v1/sandboxes/s/suspend",
-                    "POST /v1/sandboxes/s/stop", "POST /v1/sandboxes/s/suspend"), changes);
+        try (var fake = new FakeHeaven(sandbox("running"))) {
+            var api = fake.client().sandboxes();
+            var e = interrupt(fake, answers(job("running"), job("running"), DELETED), "GET", () -> {
+                try (var box = api.create()) {
+                    box.exec("sleep 9");
+                }
+            });
+            assertEquals(List.of("interrupted", "j"), List.of(e.code(), e.job()));
+            assertEquals("DELETE /v2/sandboxes/s", fake.last().line());
         }
     }
 
-    @Test void cancelledResumeEndsTheWaitWithoutAnotherChange() {
-        try (var fake = new FakeHeaven(state(200, "t0", "suspended", "persistence", "memory"),
-                state(202, "t7", "resuming"), state(200, "t7", "closed", "outcome", "cancelled"),
-                state(200, "t7", "closed", "outcome", "cancelled"))) {
-            var api = api(fake);
-            var resuming = api.connect("s").resumeDetached("small", 300, "resume-1");
-            assertEquals(Map.of("size", "small", "seconds", 300), fake.last().json());
-            assertEquals("resume-1", fake.last().header("idempotency-key"));
-            assertEquals("closed", resuming.cancel().phase());
-            assertEquals("POST /v1/sandbox-tickets/t7/cancel", line(fake.last()));
-            assertEquals(Map.of(), fake.last().json());
-            var error = assertThrows(HeavenException.class, () -> resuming.waitFor(Duration.ofMinutes(1)));
-            assertEquals("sandbox_failed", error.kind());
-            assertEquals("t7", error.operationId());
-            assertEquals("GET /v1/sandbox-tickets/t7", line(fake.last()));
-            assertEquals(2, fake.seen.stream().filter(s -> s.method().equals("POST")).count());
-        }
-    }
-
-    @Test void deleteRetriesTheSameRequestAndDestroyDelegates() {
-        try (var fake = new FakeHeaven(RUNNING, FakeHeaven.DROP, state(202, "t8", "deleting"),
-                state(200, "t8", "closed", "outcome", "destroyed"))) {
-            var done = api(fake).connect("s").destroy();
-            assertEquals("destroyed", done.status().get("outcome"));
-            var first = fake.seen.get(1);
-            var retry = fake.seen.get(2);
-            for (var delete : List.of(first, retry)) {
-                assertEquals("DELETE /v1/sandboxes/s", line(delete));
-                assertEquals(0, delete.body().length);
-            }
-            assertNotNull(first.header("idempotency-key"));
-            assertEquals(first.header("idempotency-key"), retry.header("idempotency-key"));
-            assertEquals("GET /v1/sandbox-tickets/t8", line(fake.last()));
-            assertEquals(4, fake.seen.size());
-        }
-    }
-
-    @Test void pathSegmentsAreCheckedBeforeSending() {
-        var hostile = json(200, Map.of("sandboxes", List.of(Map.of("sandbox", "../x", "ticket", "a/b", "phase", "running"))));
-        try (var fake = new FakeHeaven(hostile, RUNNING)) {
-            var api = api(fake);
-            for (String bad : new String[]{null, "", "../etc", "a/b", "https://evil.test/x", "a b", "a%2Fb", "ü", "x".repeat(65)}) {
-                assertThrows(IllegalArgumentException.class, () -> api.connect(bad), String.valueOf(bad));
-                assertThrows(IllegalArgumentException.class, () -> api.ticket(bad), String.valueOf(bad));
-            }
-            assertEquals(0, fake.seen.size());
-            var listed = api.list().get(0);
-            assertThrows(IllegalArgumentException.class, () -> listed.stopDetached(null));
-            assertThrows(IllegalArgumentException.class, () -> listed.deleteDetached(null));
-            assertThrows(IllegalArgumentException.class, () -> listed.readFile("/x"));
-            assertThrows(IllegalArgumentException.class, listed::cancel);
+    @Test
+    void createDeletesNothingThatCanHoldWorkOrIsAlreadyGone() {
+        // A repeated request answers what became of the first one.
+        try (var fake = new FakeHeaven(sandbox("stopped", "reason", Map.of("code", "idle", "message", "Nothing used it.")))) {
+            var e = assertThrows(SandboxFailedException.class, () -> fake.client().sandboxes().create(options().idempotencyKey("k")));
+            assertEquals("Sandbox s is stopped, not running. Nothing used it.", e.getMessage());
             assertEquals(1, fake.seen.size());
-            var box = api.connect("a".repeat(64));
-            assertEquals("GET /v1/sandboxes/" + "a".repeat(64), line(fake.last()));
-            assertThrows(IllegalArgumentException.class, () -> box.result("../j"));
-            assertThrows(IllegalArgumentException.class, () -> box.logs("j/k", 0));
-            assertThrows(IllegalArgumentException.class, () -> box.execDetached("true", "not a job"));
+        }
+        try (var fake = new FakeHeaven(sandbox("queued"), sandbox("failed"))) {
+            assertEquals("failed", assertThrows(SandboxFailedException.class, () -> fake.client().sandboxes().create()).state());
+            assertEquals(2, fake.seen.size());
+        }
+        try (var fake = new FakeHeaven(sandbox("queued"))) {
+            assertEquals("queued", fake.client().sandboxes().create(options().wait(false)).state());
+            assertEquals(1, fake.seen.size());
+        }
+    }
+
+    @Test
+    void aBlockThatThrowsStillDeletesTheSandbox() {
+        try (var fake = new FakeHeaven(sandbox("running"), DELETED)) {
+            assertThrows(IllegalStateException.class, () -> {
+                try (var box = fake.client().sandboxes().create()) {
+                    throw new IllegalStateException(box.id());
+                }
+            });
+            assertEquals(List.of("POST /v2/sandboxes", "DELETE /v2/sandboxes/s?wait_seconds=20"), fake.lines());
+        }
+    }
+
+    private record Change(String action, String goal, Function<Sandbox, Sandbox> send, Map<String, Object> body) {}
+
+    @Test
+    void eachChangeEndsInItsOwnStateOrSaysWhyNot() {
+        for (var c : List.of(
+                new Change("start", "running", box -> box.start(options().stopAfterSeconds(60).discardMemory(true)),
+                        Map.of("stop_after_seconds", 60, "discard_memory", true)),
+                new Change("stop", "stopped", Sandbox::stop, Map.of()),
+                new Change("pause", "paused", Sandbox::pause, Map.of()),
+                new Change("resume", "running", Sandbox::resume, Map.of()),
+                new Change("fork", "running", box -> box.fork(options().name("copy")), Map.of("name", "copy", "source_run", "r")))) {
+            try (var fake = new FakeHeaven(sandbox("stopped"), sandbox(c.goal),
+                    sandbox("failed", "reason", Map.of("code", "start_failed", "message", "Heaven could not start it.")))) {
+                var box = fake.client().sandboxes().get("s");
+                assertEquals(c.goal, c.send.apply(box).state());
+                assertEquals("POST /v2/sandboxes/s/" + c.action, fake.last().line());
+                assertEquals(c.body, fake.last().json());
+                var e = assertThrows(SandboxFailedException.class, () -> c.send.apply(box));
+                assertEquals("Sandbox s is failed, not " + c.goal + ". Heaven could not start it.", e.getMessage());
+                assertEquals(List.of("sandbox_failed", "start_failed"), List.of(e.code(), e.sandbox().reason().code()));
+            }
+        }
+        try (var fake = new FakeHeaven(sandbox("failed"), sandbox("failed"))) {
+            var box = fake.client().sandboxes().get("s");
+            assertEquals("failed", box.delete().state());
+            assertThrows(IllegalArgumentException.class, () -> box.stop(options().size("large")));
             assertEquals(2, fake.seen.size());
         }
     }
 
-    @Test void interruptedWaitKeepsTicketAndInterruptStatus() {
-        try (var fake = new FakeHeaven(QUEUED)) {
-            var box = api(fake).createDetached("demo", null, null, "create-1");
-            Thread.currentThread().interrupt();
-            try {
-                var error = assertThrows(HeavenException.class, () -> box.waitFor(Duration.ofMinutes(1)));
-                assertEquals("t", error.operationId());
-                assertTrue(Thread.currentThread().isInterrupted());
-            } finally {
-                Thread.interrupted();
+    @Test
+    void aWaitThatTimedOutGoesOnFromItsSandbox() {
+        try (var fake = new FakeHeaven(sandbox("running"), sandbox("stopping"), sandbox("stopped"))) {
+            var box = fake.client().sandboxes().get("s");
+            var e = assertThrows(SandboxTimeoutException.class, () -> box.stop(options().timeout(Duration.ZERO)));
+            assertEquals("stopped", e.sandbox().waitFor().state());
+            assertEquals(List.of("POST /v2/sandboxes/s/stop", "GET /v2/runs/r?wait_seconds=20"), fake.lines().subList(1, 3));
+        }
+    }
+
+    @Test
+    void execWaitsAsLongAsTheCommandRunsWithoutRunningItTwice() {
+        try (var fake = new FakeHeaven(sandbox("running"), DROP)) {
+            fake.fallback(r -> {
+                fake.now += 20; // Held for as long as it was asked to.
+                return fake.seen.size() < 40 ? job("running") : job("finished", "exit_code", 7, "stdout", "out\n", "stderr", "err\n");
+            });
+            var result = fake.client().sandboxes().get("s").exec("make", options().idempotencyKey("j"));
+            assertTrue(fake.now > 700, "it gave up early");
+            assertEquals(List.of("j", 7, "out\n", "err\n"), List.of(result.id(), result.exitCode(), result.stdout(), result.stderr()));
+            for (var sent : fake.seen.subList(1, 3)) {
+                assertEquals("POST /v2/sandboxes/s/exec", sent.line());
+                assertEquals(Map.of("command", "make", "wait_seconds", 20), sent.json());
+                assertEquals("j", sent.key());
+            }
+            assertEquals(List.of("GET /v2/sandboxes/s/jobs/j?wait_seconds=20"), fake.lines().stream().skip(3).distinct().toList());
+        }
+    }
+
+    @Test
+    void aTimeLimitEndsOnlyTheWait() {
+        try (var fake = new FakeHeaven(sandbox("running")).fallback(r -> job("running"))) {
+            var box = fake.client().sandboxes().get("s");
+            var e = assertThrows(SandboxTimeoutException.class, () -> box.exec("sleep 9", options().timeout(Duration.ofMillis(3500))));
+            assertEquals("running", e.command().state());
+            assertEquals(3.5, fake.now, 0.001);
+            assertEquals(2, fake.seen.get(1).json().get("wait_seconds"));
+            for (int i = 2; i < fake.seen.size(); i++) {
+                var r = fake.seen.get(i);
+                assertEquals("GET", r.method());
+                assertTrue(r.at() - fake.seen.get(i - 1).at() >= 0.2499, "polled too fast");
+                String hold = r.one("wait_seconds");
+                assertTrue(hold == null || Integer.parseInt(hold) + 1 <= 3.5 - r.at());
             }
         }
     }
 
-    @Test void pollErrorsKeepAcceptedIdsAndListExposesCreationTime() {
-        var denied = json(403, Map.of("error", "cannot poll", "code", "forbidden"));
-        var created = "2026-12-13T10:01:00Z";
-        var entry = Map.of("sandbox", "s", "ticket", "t", "phase", "running", "created_at", created);
-        try (var fake = new FakeHeaven(QUEUED, denied, RUNNING, json(202, Map.of("job", "j", "pending", true)), denied,
-                json(200, Map.of("job", "j", "exit_code", 7)), json(200, Map.of("sandboxes", List.of(entry))))) {
-            var api = api(fake);
-            var start = assertThrows(HeavenException.class, api::create);
-            assertEquals("forbidden", start.kind());
-            assertEquals(403, start.status());
-            assertTrue(start.fromHeaven());
-            assertEquals("t", start.operationId());
-            var box = api.ticket(start.operationId());
-            assertNull(box.createdAt());
-            var command = assertThrows(HeavenException.class, () -> box.exec("cmd"));
-            assertEquals("j", command.operationId());
-            assertEquals("GET /v1/sandboxes/s/jobs/j", line(fake.seen.get(4)));
-            assertEquals(7, box.result(command.operationId()).exitCode());
-            assertEquals(created, api.list().get(0).createdAt());
-            assertEquals("GET /v1/sandboxes", line(fake.last()));
-            assertEquals(2, fake.seen.stream().filter(r -> r.method().equals("POST")).count());
+    @Test
+    void aCommandWithoutAResultSaysSoAndKeepsItsId() {
+        try (var fake = new FakeHeaven(sandbox("running"),
+                job("unknown", "reason", Map.of("code", "result_lost", "message", "Heaven lost the result of this command.")),
+                job("running"), LOST)) {
+            var box = fake.client().sandboxes().get("s");
+            var failed = assertThrows(SandboxFailedException.class, () -> box.exec("make"));
+            assertEquals("Command j has no exit code. Heaven lost the result of this command.", failed.getMessage());
+            assertEquals(List.of("job_failed", "j", "unknown"), List.of(failed.code(), failed.job(), failed.state()));
+            var e = assertThrows(HeavenException.class, () -> box.exec("make"));
+            assertEquals(List.of("permission_missing", "j"), List.of(e.code(), e.job()));
+        }
+    }
+
+    @Test
+    void outputThatIsNotTextKeepsItsBytesAndAStreamGoesOn() {
+        try (var fake = new FakeHeaven(sandbox("running"), job("running"), job("running", "encoding", "base64", "stdout", "/w==", "next", "3.0"),
+                job("running", "next", "3.0"), job("finished", "stdout", "a", "stderr", "é", "next", "4.2"),
+                job("finished", "stdout", "b", "next", "5.2"), job("finished", "next", "5.2"))) {
+            var chunks = new ArrayList<SandboxJob>();
+            fake.client().sandboxes().get("s").exec("cmd", options().wait(false)).stream("2.0", chunks::add);
+            assertEquals(3, chunks.size());
+            assertArrayEquals(new byte[] {-1}, chunks.get(0).stdoutRaw());
+            assertEquals(List.of("a", "é"), List.of(chunks.get(1).stdout(), chunks.get(1).stderr()));
+            // A finished command can have more output than one answer holds.
+            assertEquals("b", chunks.get(2).stdout());
+            assertEquals(List.of("2.0", "3.0", "3.0", "4.2", "5.2"), fake.seen.stream().skip(2).map(r -> r.one("after")).toList());
+            assertEquals("GET /v2/sandboxes/s/jobs/j/logs", fake.last().line());
+        }
+    }
+
+    @Test
+    void listReadsEveryPageAndPassesTheFiltersOn() {
+        try (var fake = new FakeHeaven(
+                json(200, fields("sandboxes", List.of(sandbox("running", "sandbox", "a").parsed()), "next_cursor", "more")),
+                json(200, fields("sandboxes", List.of(sandbox("paused", "sandbox", "b").parsed()), "next_cursor", null)))) {
+            var boxes = fake.client().sandboxes().list(List.of("running", "paused"), Map.of("team", "web"));
+            assertEquals(List.of("a", "b"), boxes.stream().map(Sandbox::id).toList());
+            assertEquals(Map.of("state", List.of("running,paused"), "limit", List.of("200"), "label", List.of("team:web")), fake.seen.get(0).query());
+            assertEquals("more", fake.last().one("cursor"));
+            assertEquals("running,paused", fake.last().one("state"));
+        }
+    }
+
+    @Test
+    void aSnapshotWaitsForTheStopAndForTheCopy() {
+        var uploads = new AtomicInteger(9);
+        try (var fake = new FakeHeaven(sandbox("running"), sandbox("stopping")).fallback(r -> {
+            if (r.path().equals("/v2/runs/r")) return sandbox("stopped");
+            return uploads.getAndDecrement() > 0 ? refusal(409, "snapshot_uploading", "retry_after_seconds", 1)
+                    : json(200, Map.of("snapshot", "base", "state", "ready"));
+        })) {
+            var stopping = fake.client().sandboxes().get("s").stop(options().wait(false));
+            assertEquals("ready", stopping.snapshot("base", options().idempotencyKey("pin")).get("state"));
+            for (var sent : fake.seen.subList(3, fake.seen.size())) {
+                assertEquals(Map.of("snapshot", "base", "source_run", "r"), sent.json());
+                assertEquals("pin", sent.key());
+            }
+            uploads.set(1000);
+            assertThrows(SandboxTimeoutException.class, () -> stopping.snapshot("slow", options().timeout(Duration.ofSeconds(20))));
+        }
+    }
+
+    @Test
+    void filesTransfersAndPreviewsKeepTheirBytesAndFields() {
+        try (var fake = new FakeHeaven(sandbox("running"), json(200, Map.of("bytes", 1)), raw(200, "\0hi", "application/octet-stream"),
+                json(200, Map.of("run", "r", "size", 2, "offset", 2, "data", "/wA=")),
+                json(200, Map.of("name", "p", "revision", 1)), json(200, Map.of("withdrawn", true)))) {
+            var box = fake.client().sandboxes().get("s");
+            String path = "/a b&path=/etc?x#y";
+            assertEquals(1, box.writeFile(path, new byte[] {-1}));
+            assertArrayEquals(new byte[] {-1}, fake.last().body());
+            assertEquals(Map.of("path", List.of(path)), fake.last().query());
+            assertEquals("application/octet-stream", fake.last().header("Content-Type"));
+            assertArrayEquals(new byte[] {0, 'h', 'i'}, box.readFile(path));
+            Map<String, Object> step = Map.of("id", "t", "direction", "download", "step", "chunk", "path", "/work/a");
+            assertArrayEquals(new byte[] {-1, 0}, (byte[]) box.transfer(step, "r", new byte[] {1}).get("data"));
+            assertEquals(Map.of("transfer", step, "run", "r", "data", "AQ=="), fake.last().json());
+            assertEquals("p", box.preview(3000, "link", 60).get("name"));
+            assertEquals(Map.of("port", 3000, "visibility", "link", "expires_in_seconds", 60), fake.last().json());
+            assertTrue(box.withdraw("p", 1));
+            assertEquals("POST /v2/sandboxes/s/previews/withdraw", fake.last().line());
+        }
+    }
+
+    @Test
+    void aNameThatCouldChangeTheAddressIsRefusedBeforeAnythingIsSent() {
+        try (var fake = new FakeHeaven(sandbox("running"))) {
+            var api = fake.client().sandboxes();
+            var box = api.get("s");
+            for (String bad : List.of("", "../x", "a/b", "..", "https://evil.example", "a?b", "a#b", "a%2fb", "é", "x".repeat(65), "a\n")) {
+                for (Executable call : List.<Executable>of(() -> api.get(bad), () -> api.getRun(bad), () -> api.deleteSnapshot(bad),
+                        () -> box.result(bad), () -> box.logs(bad, null), () -> box.exec("true", options().idempotencyKey(bad)))) {
+                    assertThrows(IllegalArgumentException.class, call, bad);
+                }
+            }
+            assertEquals(1, fake.seen.size());
         }
     }
 }

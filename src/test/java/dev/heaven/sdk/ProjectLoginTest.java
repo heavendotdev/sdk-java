@@ -22,12 +22,11 @@ class ProjectLoginTest {
         String project = "11111111-2222-4333-8444-555555555555";
         Files.writeString(Path.of(path + ".project"), Json.write(Map.of("session", "current", "project", project)));
         var client = new Heaven(Heaven.builder(), env);
-        var call = Heaven.Call.read("/v1/sandboxes", null);
+        var call = new Heaven.Call("GET", "/v2/sandboxes");
         var req = client.httpRequest(call, client.uri(call));
-        assertEquals("https://runtime.example/v1/sandboxes?project=" + project, req.uri().toString());
+        assertEquals("https://runtime.example/v2/sandboxes?project=" + project, req.uri().toString());
         assertEquals("Bearer hcli_fixture", req.headers().firstValue("Authorization").orElseThrow());
-        assertThrows(IllegalArgumentException.class, () -> client.uri(Heaven.Call.read("/v1/computer/", null)));
-        assertThrows(IllegalArgumentException.class, () -> client.uri(Heaven.Call.read("/v1/sandboxes", Map.of("project", "other"))));
+        assertThrows(IllegalArgumentException.class, () -> client.request("GET", "/v2/sandboxes", Map.of("project", "other"), null));
         env.put("HEAVEN_PROJECT_ID", "other");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> new Heaven(Heaven.builder(), env)).getMessage().contains("HEAVEN_PROJECT_ID"));
         env.remove("HEAVEN_PROJECT_ID");
@@ -38,6 +37,6 @@ class ProjectLoginTest {
         env.put("HEAVEN_DOMAIN", "other.example");
         assertTrue(assertThrows(IllegalArgumentException.class, () -> new Heaven(Heaven.builder(), env)).getMessage().contains("HEAVEN_DOMAIN"));
         env.put("HEAVEN_API_KEY", "explicit");
-        assertEquals("https://other.example/v1/sandboxes", new Heaven(Heaven.builder(), env).uri(call).toString());
+        assertEquals("https://other.example/v2/sandboxes", new Heaven(Heaven.builder(), env).uri(call).toString());
     }
 }
