@@ -19,12 +19,13 @@ public final class SandboxTimeoutException extends HeavenException {
 
     SandboxTimeoutException(Sandbox sandbox, SandboxJob command, String message) {
         super("timeout", message, null, Map.of(), null);
-        about(sandbox.run(), command == null ? null : command.id());
+        about(sandbox == null ? null : sandbox.run(), command == null ? null : command.id());
         this.sandbox = sandbox;
         this.command = command;
     }
 
-    /** The sandbox as it was last seen. */
+    /** The sandbox as it was last seen, or null for a command from {@link Sandboxes#attach}. */
+    @Override
     public Sandbox sandbox() { return sandbox; }
 
     /** The command as it was last seen, or null when the wait was for the sandbox. */

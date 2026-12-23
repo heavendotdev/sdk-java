@@ -3,9 +3,11 @@ package dev.heaven.sdk;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -36,9 +38,13 @@ import java.util.zip.GZIPInputStream;
  * }
  * }</pre>
  *
+ * <p>Sign in once with {@code hvn auth login}, or set {@code HEAVEN_API_KEY}
+ * to a project key. The end of the {@code try} block deletes the sandbox.
+ *
  * <p>When Heaven is busy or restarting, or when the connection is lost, a
  * request is sent again up to three times. Every change carries an idempotency
- * key, so it is never done twice.
+ * key, so it is never done twice. Waits, streams and copies that have begun go
+ * on for up to 5 minutes without an answer, within the time you gave them.
  *
  * <p>The key goes only to the client's origin: HTTPS, or HTTP to a loopback
  * address for tests. Redirects are never followed. A client is safe to share
@@ -46,7 +52,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.10.0";
+    public static final String VERSION = "0.11.0";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -55,7 +61,12 @@ public final class Heaven {
     private static final int MAX_RETRY = 60;
     /** How long an interrupted create still waits to learn which sandbox it made. */
     private static final Duration RECEIPT = Duration.ofSeconds(10);
-    private static final Pattern FILES = Pattern.compile("/v2/sandboxes/[A-Za-z0-9_-]{1,64}/files");
+    /**
+     * How long a wait, a stream or a copy goes on without an answer, to
+     * outlast a lost connection or a release of Heaven's.
+     */
+    static final Duration RECONNECT = Duration.ofMinutes(5);
+    private static final Pattern FILES = Pattern.compile("/v2/sandboxes/[A-Za-z0-9_-]{1,64}/(files|transfer)");
 
     private final String apiKey;
     private final String loginProject;
@@ -119,6 +130,7 @@ public final class Heaven {
         return sandboxes;
     }
 
+    /** A client with its own key, deployment or time limits. What you leave out comes from the environment. */
     public static Builder builder() {
         return new Builder();
     }
@@ -154,12 +166,16 @@ public final class Heaven {
         var call = new Call(method.toUpperCase(Locale.ROOT), path);
         Map<String, Object> sent = fields == null ? Map.of() : new LinkedHashMap<>(fields);
         if (call.change()) {
-            call.body = sent;
-            if (idempotencyKey != null) call.key(idempotencyKey);
+            call.key(idempotencyKey).body = sent;
         } else {
             call.query = sent;
         }
         return Fields.map(send(call));
+    }
+
+    /** Send a request of the contract. The key can be null, and a change then gets a new one. */
+    Map<String, Object> send(Contract.Request request, String idempotencyKey) {
+        return Fields.map(send(new Call(request).key(idempotencyKey)));
     }
 
     /** One request as the SDK sends it. */
@@ -169,6 +185,9 @@ public final class Heaven {
         Map<String, Object> query = Map.of();
         Map<String, Object> body;
         byte[] content;
+        /** Whether the answer is a file's bytes and not JSON. */
+        final boolean raw;
+        /** What tells a repeat from a new change, and what became of one whose answer was lost. A read has none. */
         String key;
         /** How long Heaven may hold the answer, in seconds. */
         int hold;
@@ -176,19 +195,69 @@ public final class Heaven {
         Sandboxes.Wait wait;
         /** Whether to wait for the answer of an interrupted request, for a short time. */
         boolean needsReceipt;
+        /** How long to go on after {@code maxRetries}, for work that must outlast a lost connection. */
+        Duration reconnect = Duration.ZERO;
+        /** Whether this changes something that the caller sees. A step of a download has a key and does not. */
+        boolean changes;
+        /**
+         * What to do when it is not known whether this was done, for a request
+         * whose own fields make a repeat safe. Null means: send it again with
+         * the key.
+         */
+        String repeat;
+        /** Whether a try so far may have made the change. No later refusal takes that back. */
+        private boolean unsure;
 
         Call(String method, String path) {
             this.method = method;
             this.path = path;
-            if (change()) key = newIdempotencyKey();
+            this.raw = !change() && files();
+            this.changes = change();
+            if (changes) key = newIdempotencyKey();
+        }
+
+        /** A request of the contract, which says whether it changes anything. A POST can only read. */
+        Call(Contract.Request request) {
+            this.method = request.method();
+            this.path = request.path();
+            this.query = request.query();
+            this.body = request.body();
+            this.content = request.content();
+            this.raw = request.raw();
+            this.changes = !request.idempotency().equals("read");
+            if (changes) key = newIdempotencyKey();
         }
 
         boolean change() { return !method.equals("GET"); }
 
+        /** A request with a file in it gets more time. */
         boolean files() { return FILES.matcher(path).matches(); }
 
+        /** A try got no answer that says what became of it. */
+        void lost() { unsure |= changes; }
+
+        /** How to find out whether the change was made, or null if it was not. */
+        String doubt() {
+            if (!unsure) return null;
+            return repeat != null ? repeat
+                    : "The change may or may not have been made. Send it again with idempotency key " + key + " to find out. It is never made twice.";
+        }
+
+        /** An error of this request, whichever try it comes from. */
+        HeavenException mark(HeavenException e) {
+            e.sent(repeat == null ? key : null, unsure);
+            return e;
+        }
+
+        /** The error for an answer that lacks what the caller needs. */
+        HeavenException lacks(String what) {
+            lost();
+            return mark(noAnswer("Heaven's answer does not say " + what + ".", null, doubt()));
+        }
+
+        /** Use the caller's key, unless it is null. */
         Call key(String value) {
-            key = checkedKey(value);
+            if (value != null) key = checkedKey(value);
             return this;
         }
     }
@@ -205,55 +274,73 @@ public final class Heaven {
     }
 
     Object send(Call c) {
+        try {
+            return attempts(c);
+        } catch (HeavenException e) {
+            throw c.mark(e);
+        }
+    }
+
+    private Object attempts(Call c) {
         HttpRequest req = httpRequest(c, uri(c));
         Duration timeout = (c.files() ? fileTimeout : requestTimeout).plusSeconds(c.hold);
+        Long lost = null;
         for (int attempt = 0; ; attempt++) {
             HeavenException error;
             Duration limit = c.wait == null ? timeout : c.wait.atMost(timeout);
             try {
                 return sendOnce(req, c, limit);
             } catch (TimeoutException e) {
+                c.lost();
                 if (limit.compareTo(timeout) < 0) throw c.wait.late.get();
-                error = noAnswer("Heaven did not answer in time.", null, c.key);
+                error = noAnswer("Heaven did not answer in time.", null, c.doubt());
             } catch (Again again) {
                 error = again.error;
             }
             Integer asked = error.retryAfterSeconds();
-            if (attempt >= maxRetries || (asked != null && asked > MAX_RETRY)) {
+            if (lost == null) lost = clock.nanos();
+            boolean more = attempt < maxRetries || clock.nanos() - lost < c.reconnect.toNanos();
+            if (!more || (asked != null && asked > MAX_RETRY)) {
                 // The end of a wait explains a read that failed because of it.
                 if (c.wait != null) c.wait.left();
                 throw error;
             }
             // Callers that were refused together must not come back together.
-            double step = Math.min(500 * Math.pow(2, attempt), 5000) * ThreadLocalRandom.current().nextDouble(0.5, 1.5);
+            double step = Math.min(500 * Math.pow(2, Math.min(attempt, 4)), 5000) * ThreadLocalRandom.current().nextDouble(0.5, 1.5);
             Duration delay = Duration.ofSeconds(asked == null ? 0 : asked).plusMillis((long) step);
-            pause(c.wait == null ? delay : c.wait.atMost(delay), c.key);
+            pause(c, delay);
         }
     }
 
-    void pause(Duration d, String key) {
+    /** Rest before the next try of a request. */
+    void pause(Call c, Duration d) {
+        try {
+            pause(c.wait == null ? d : c.wait.atMost(d), c.doubt());
+        } catch (HeavenException e) {
+            throw c.mark(e);
+        }
+    }
+
+    /** Sleep. {@code doubt} is what an interrupt then says of a change that may have been made, or null. */
+    void pause(Duration d, String doubt) {
         try {
             clock.sleep(d);
         } catch (InterruptedException e) {
-            throw interrupted(key);
+            throw interrupted(doubt);
         }
     }
 
-    private static HeavenException interrupted(String key) {
+    static HeavenException interrupted(String doubt) {
         Thread.currentThread().interrupt();
-        return new HeavenException("interrupted", "Your thread was interrupted while it waited for Heaven." + after(key),
-                null, Map.of(), key);
+        return new HeavenException("interrupted", "Your thread was interrupted while it waited for Heaven. " + after(doubt), null, Map.of(), null);
     }
 
-    /** A read changed nothing. A change may have been made before its answer was lost. */
-    private static String after(String key) {
-        return key == null ? " Try again in a moment."
-                : " The change may or may not have been made. Send it again with idempotency key " + key
-                        + " to find out. It is never made twice.";
+    private static String after(String doubt) {
+        return doubt == null ? "Try again in a moment." : doubt;
     }
 
-    private static HeavenException noAnswer(String why, Integer status, String key) {
-        return new HeavenException("no_answer", why + after(key), status, Map.of(), key);
+    private static HeavenException noAnswer(String why, Integer status, String doubt) {
+        return new HeavenException("no_answer", why + " " + after(doubt), status, Map.of(), null);
     }
 
     private Object sendOnce(HttpRequest req, Call c, Duration timeout) throws Again, TimeoutException {
@@ -264,13 +351,18 @@ public final class Heaven {
                 try {
                     return answer(future.get(timeout.toNanos(), TimeUnit.NANOSECONDS), c);
                 } catch (InterruptedException e) {
-                    if (!c.needsReceipt || interrupted) throw interrupted(c.key);
+                    if (!c.needsReceipt || interrupted) {
+                        c.lost();
+                        throw interrupted(c.doubt());
+                    }
                     interrupted = true;
                     if (timeout.compareTo(RECEIPT) > 0) timeout = RECEIPT;
                 }
             }
         } catch (ExecutionException e) {
-            throw new Again(noAnswer("The connection to Heaven failed.", null, c.key));
+            // Without a connection, nothing was sent.
+            if (!(e.getCause() instanceof ConnectException || e.getCause() instanceof HttpConnectTimeoutException)) c.lost();
+            throw new Again(noAnswer("The connection to Heaven failed.", null, c.doubt()));
         } finally {
             future.cancel(true);
             if (interrupted) Thread.currentThread().interrupt();
@@ -284,24 +376,28 @@ public final class Heaven {
         try {
             byte[] raw = resp.body();
             if ("gzip".equalsIgnoreCase(resp.headers().firstValue("Content-Encoding").orElse("").trim())) raw = gunzip(raw);
-            if (c.files() && !c.change() && status == 200) return raw;
+            if (c.raw && status == 200) return raw;
             answer = Json.parse(new String(raw, StandardCharsets.UTF_8));
         } catch (IOException | IllegalArgumentException garbled) {
             answer = null;
         }
         if (ok && answer instanceof Map<?, ?>) return answer;
-        Map<String, Object> problem = Fields.map(Fields.map(answer), "error");
-        String code = Fields.str(problem, "code");
-        String message = Fields.str(problem, "message");
-        if (code != null && message != null) {
-            var error = new HeavenException(code, message, status, problem, c.key);
+        var problem = Contract.problem(answer);
+        if (problem != null) {
+            var said = Fields.map(Fields.map(answer), "error");
+            // Heaven can answer 503 after it accepted a change, and refuse one that it sent on before.
+            if (status >= 500 || problem.code().equals("outcome_unknown") || Boolean.TRUE.equals(said.get("outcome_unknown"))) c.lost();
+            // The error keeps all that Heaven said, also what the contract does not know.
+            var error = new HeavenException(problem.code(), problem.message(), status, said, null);
             // This field alone says that the same request can be sent again.
             if (error.retryAfterSeconds() != null) throw new Again(error);
             throw error;
         }
-        // A proxy's page, or an answer that was cut short.
-        var error = noAnswer("HTTP " + status + " came back without an answer from Heaven.", status, c.key);
-        if (ok || status == 502 || status == 503 || status == 504) throw new Again(error);
+        // A proxy's page, or an answer that was cut short. Cloudflare answers
+        // 520 to 530 of its own while it cannot reach Heaven.
+        c.lost();
+        var error = noAnswer("HTTP " + status + " came back without an answer from Heaven.", status, c.doubt());
+        if (ok || status >= 500) throw new Again(error);
         throw error;
     }
 
@@ -473,13 +569,15 @@ public final class Heaven {
         /**
          * How many more times a request is sent when Heaven is busy or
          * restarting, or when the connection is lost. Default 3. 0 sends each
-         * once.
+         * once. Waits, streams and copies that have begun also go on for up
+         * to 5 minutes after the first failed read.
          */
         public Builder maxRetries(int n) {
             this.maxRetries = n;
             return this;
         }
 
+        /** Make the client. This sends nothing. */
         public Heaven build() {
             return new Heaven(this, System.getenv());
         }

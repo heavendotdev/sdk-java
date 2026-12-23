@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -161,6 +162,94 @@ class SandboxesTest {
         }
     }
 
+    /** The ways to a sandbox that somebody else began. */
+    private static final Map<String, Function<Sandboxes, Sandbox>> LOOKUPS = Map.of("list", api -> api.list().get(0), "iterate", api -> api.iterate().iterator().next(),
+            "ID", api -> api.get("s"), "name", api -> api.get("web"), "getOrCreate", api -> api.getOrCreate("web").sandbox());
+
+    /** The answer to a lookup of a sandbox that is queued and has no run yet, and then {@code replies}. */
+    private static FakeHeaven lookup(String way, Reply... replies) {
+        var none = sandbox("queued", "run", null);
+        var script = new ArrayList<Reply>();
+        script.add(way.equals("list") || way.equals("iterate") ? json(200, fields("sandboxes", List.of(none.parsed()), "next_cursor", null)) : none);
+        script.addAll(List.of(replies));
+        return new FakeHeaven(script.toArray(Reply[]::new));
+    }
+
+    @Test
+    void aSandboxThatWasFoundWithoutARunIsReadByItsIdUntilItHasOne() {
+        String status = "GET /v2/sandboxes/s?wait_seconds=20";
+        String run = "GET /v2/runs/r1?wait_seconds=20";
+        LOOKUPS.forEach((way, find) -> {
+            // The run stays the same one, also when an answer about it does not repeat it.
+            try (var fake = lookup(way, sandbox("queued", "run", null), sandbox("starting", "run", "r1"), sandbox("starting", "run", null), sandbox("running", "run", "r1"))) {
+                var found = find.apply(fake.client().sandboxes());
+                assertNull(found.run(), way);
+                var box = found.waitFor(Duration.ofSeconds(60));
+                assertEquals(List.of("s", "running", "r1"), List.of(box.id(), box.state(), box.run()), way);
+                assertEquals(List.of(status, status, run, run), fake.lines().stream().skip(1).toList(), way);
+                assertEquals(List.of(0.0, 0.25, 0.5, 0.75), fake.seen.stream().skip(1).map(Seen::at).toList(), way);
+                assertTrue(fake.seen.stream().allMatch(r -> r.method().equals("GET")), way);
+            }
+            // It can run, or be gone, by the first read.
+            for (String state : List.of("running", "stopped", "deleted", "failed")) {
+                try (var fake = lookup(way, sandbox(state, "run", "r1"))) {
+                    assertEquals(state, find.apply(fake.client().sandboxes()).waitFor().state(), way);
+                    assertEquals(List.of(status), fake.lines().stream().skip(1).toList(), way);
+                }
+            }
+        });
+    }
+
+    @Test
+    void aWaitWithoutARunEndsLikeAnyOtherAndChangesNothing() throws Exception {
+        for (var find : LOOKUPS.entrySet()) {
+            String way = find.getKey();
+            try (var fake = lookup(way).fallback(r -> sandbox("queued", "run", null))) {
+                var found = find.getValue().apply(fake.client().sandboxes());
+                var late = assertThrows(SandboxTimeoutException.class, () -> found.waitFor(Duration.ofSeconds(3)), way);
+                assertEquals(Arrays.asList("timeout", null, "s"), Arrays.asList(late.code(), late.run(), late.sandbox().id()), way);
+                assertEquals(3, fake.now, 0.001, way);
+                assertTrue(fake.seen.stream().allMatch(r -> r.method().equals("GET")), way);
+                // The error's sandbox goes on in the same way.
+                fake.fallback(r -> sandbox("running", "run", "r1"));
+                assertEquals("running", late.sandbox().waitFor().state(), way);
+            }
+            for (var refused : List.of(refusal(403, "permission_missing", "permission", "status"), refusal(404, "not_found"))) {
+                try (var fake = lookup(way, sandbox("queued", "run", null)).fallback(r -> refused)) {
+                    var found = find.getValue().apply(fake.client().sandboxes());
+                    var e = assertThrows(HeavenException.class, found::waitFor, way);
+                    assertEquals(Arrays.asList(refused.status(), "It says why.", null, false), Arrays.asList(e.status(), e.getMessage(), e.run(), e.outcomeUnknown()), way);
+                    assertEquals(3, fake.seen.size(), way);
+                    assertTrue(fake.seen.stream().allMatch(r -> r.method().equals("GET")), way);
+                }
+            }
+        }
+        // Once the run is known, an error names it.
+        try (var fake = lookup("ID", sandbox("starting", "run", "r1"), LOST)) {
+            var found = fake.client().sandboxes().get("s");
+            var e = assertThrows(HeavenException.class, found::waitFor);
+            assertEquals(List.of("permission_missing", "r1", "GET /v2/runs/r1?wait_seconds=20"), List.of(e.code(), e.run(), fake.last().line()));
+        }
+        try (var fake = lookup("ID")) {
+            var found = fake.client().sandboxes().get("s");
+            assertEquals("interrupted", interrupt(fake, r -> sandbox("queued", "run", null), "GET", found::waitFor).code());
+            assertTrue(fake.seen.stream().allMatch(r -> r.method().equals("GET")));
+        }
+    }
+
+    /** Heaven names the run of every start that it accepts, so an answer without one is not taken for a success. */
+    @Test
+    void aChangeThatDoesNotSayWhichRunItBeganIsNotFollowed() {
+        for (Function<Sandbox, Sandbox> change : List.<Function<Sandbox, Sandbox>>of(Sandbox::start, Sandbox::resume,
+                box -> box.fork(options().wait(false)).waitFor(), box -> box.api.create(options().wait(false)).waitFor())) {
+            try (var fake = new FakeHeaven(sandbox("stopped"), sandbox("queued", "run", null))) {
+                var box = fake.client().sandboxes().get("s");
+                assertEquals("no_answer", assertThrows(HeavenException.class, () -> change.apply(box)).code());
+                assertEquals(2, fake.seen.size());
+            }
+        }
+    }
+
     private record Change(String action, String goal, Function<Sandbox, Sandbox> send, Map<String, Object> body) {}
 
     @Test
@@ -213,7 +302,8 @@ class SandboxesTest {
             assertEquals(List.of("j", 7, "out\n", "err\n"), List.of(result.id(), result.exitCode(), result.stdout(), result.stderr()));
             for (var sent : fake.seen.subList(1, 3)) {
                 assertEquals("POST /v2/sandboxes/s/exec", sent.line());
-                assertEquals(Map.of("command", "make", "wait_seconds", 20), sent.json());
+                // One second gets most commands done in one request. Longer ones are read by their ID.
+                assertEquals(Map.of("command", "make", "wait_seconds", 1), sent.json());
                 assertEquals("j", sent.key());
             }
             assertEquals(List.of("GET /v2/sandboxes/s/jobs/j?wait_seconds=20"), fake.lines().stream().skip(3).distinct().toList());
@@ -227,7 +317,7 @@ class SandboxesTest {
             var e = assertThrows(SandboxTimeoutException.class, () -> box.exec("sleep 9", options().timeout(Duration.ofMillis(3500))));
             assertEquals("running", e.command().state());
             assertEquals(3.5, fake.now, 0.001);
-            assertEquals(2, fake.seen.get(1).json().get("wait_seconds"));
+            assertEquals(1, fake.seen.get(1).json().get("wait_seconds"));
             for (int i = 2; i < fake.seen.size(); i++) {
                 var r = fake.seen.get(i);
                 assertEquals("GET", r.method());
@@ -265,7 +355,8 @@ class SandboxesTest {
             // A finished command can have more output than one answer holds.
             assertEquals("b", chunks.get(2).stdout());
             assertEquals(List.of("2.0", "3.0", "3.0", "4.2", "5.2"), fake.seen.stream().skip(2).map(r -> r.one("after")).toList());
-            assertEquals("GET /v2/sandboxes/s/jobs/j/logs", fake.last().line());
+            // Heaven holds each read until there is output.
+            assertEquals(List.of("GET /v2/sandboxes/s/jobs/j/logs?wait_seconds=20"), fake.lines().stream().skip(2).distinct().toList());
         }
     }
 

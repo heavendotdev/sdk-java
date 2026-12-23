@@ -1,13 +1,15 @@
 package dev.heaven.sdk;
 
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -15,9 +17,13 @@ import java.util.stream.Stream;
  * Try-with-resources deletes the sandbox at the end of the block.
  */
 public final class Sandbox implements AutoCloseable {
-    /** States that Heaven itself is about to change. */
-    private static final Set<String> WAITING = Set.of("queued", "starting", "pausing", "stopping", "deleting");
     private static final int MAX_CHUNK = 512 * 1024;
+    /**
+     * How long the request that starts a command may wait for its end, in
+     * seconds. Most commands take one request. What takes longer is read by
+     * its ID, which no lost answer can repeat.
+     */
+    private static final int FIRST = 1;
 
     final Sandboxes api;
     private final Map<String, Object> status;
@@ -41,10 +47,21 @@ public final class Sandbox implements AutoCloseable {
      */
     public String state() { return Fields.str(status, "state"); }
 
-    /** Why it is in this state, if you did not ask for that, or null. */
+    /**
+     * Why it is in this state, if you did not ask for that, or null. While it
+     * runs, {@code restarted_inside} means that it restarted from the inside
+     * (see {@link #restartedAt()}), {@code not_responding} that it hangs, and
+     * {@code node_not_responding} that the node it runs on does not answer:
+     * it may still run, and only the time that the node confirms is charged.
+     * None of them ends a wait or makes the SDK send a change again.
+     */
     public SandboxReason reason() { return SandboxReason.from(status); }
 
-    /** The current or last run. Each create, start, resume or fork begins a new one. */
+    /**
+     * The current or last run. Each create, start, resume or fork begins a new
+     * one. It is null for a sandbox that you looked up while it was queued
+     * and had none yet.
+     */
     public String run() { return Fields.str(status, "run"); }
 
     /** The names and values that were set when it was created. */
@@ -53,10 +70,20 @@ public final class Sandbox implements AutoCloseable {
     /** An RFC 3339 time. */
     public String createdAt() { return Fields.str(status, "created_at"); }
 
+    /**
+     * When it last restarted from the inside during this run, such as with
+     * {@code reboot} or a kernel crash, as an RFC 3339 time, or null. The
+     * programs it ran before then have ended and its files are kept. The run
+     * and its charge go on. A pause and resume is no restart, and a new run
+     * begins without one. Null also when Heaven is older than this field, so
+     * it means that no restart is known.
+     */
+    public String restartedAt() { return Fields.str(status, "restarted_at"); }
+
     /** The whole answer of the API, with the price, the times and the size. */
     public Map<String, Object> status() { return status; }
 
-    boolean waiting() { return WAITING.contains(state()); }
+    boolean waiting() { return Contract.SANDBOX_WAITING.contains(state()); }
 
     /** Wait for up to 5 minutes until the change that returned this sandbox is done. */
     public Sandbox waitFor() {
@@ -67,22 +94,33 @@ public final class Sandbox implements AutoCloseable {
      * Wait until the change that returned this sandbox is done. Throws
      * {@link SandboxFailedException} if it ended in another way, and
      * {@link SandboxTimeoutException} after {@code timeout}. Neither stops the
-     * work.
+     * work. When Heaven cannot be reached for a while, the wait goes on for up
+     * to 5 minutes, within the timeout.
+     *
+     * <p>This follows one {@link #run()}. For a sandbox that you looked up
+     * before it had one, that is the first run that Heaven names.
      */
     public Sandbox waitFor(Duration timeout) {
         return follow(api.new Wait(timeout, null));
     }
 
-    private Sandbox follow(Sandboxes.Wait wait) {
+    Sandbox follow(Sandboxes.Wait wait) {
         Sandbox box = this;
+        String run = run();
         try {
-            while (box.waiting()) {
+            while (true) {
+                wait.saw(box);
+                if (!box.waiting()) break;
+                // Heaven names the run of each start that it accepts. Only a sandbox that was looked up can have none yet.
+                if (run == null && goal != null) throw HeavenException.unusable("which run of the sandbox to wait for");
                 var seen = box;
+                String known = run;
                 wait.late = () -> new SandboxTimeoutException(seen, null);
-                box = new Sandbox(api, wait.read(Sandboxes.runPath(run())), goal);
+                box = new Sandbox(api, wait.read(fields -> known == null ? Contract.statusRequest(id(), fields) : Contract.runRequest(known, fields)), goal);
+                if (run == null) run = box.run(); // From here on it is this one, also if another run begins.
             }
         } catch (HeavenException e) {
-            e.about(run(), null);
+            e.about(run, null);
             throw e;
         }
         // A sandbox that never started left nothing to delete.
@@ -91,16 +129,8 @@ public final class Sandbox implements AutoCloseable {
         throw new SandboxFailedException(box, goal);
     }
 
-    private String path(String tail) {
-        return Sandboxes.sandboxPath(id()) + tail;
-    }
-
-    String jobPath(String job) {
-        return path("/jobs/" + Sandboxes.segment(job));
-    }
-
-    private Sandbox change(String action, String goal, SandboxOptions options, String... allowed) {
-        var box = new Sandbox(api, api.post(path("/" + action), options.only(allowed), options.idempotencyKey), goal);
+    private Sandbox change(BiFunction<String, Map<String, Object>, Contract.Request> request, String[] takes, String goal, SandboxOptions options) {
+        var box = new Sandbox(api, api.client.send(request.apply(id(), options.only(takes)), options.idempotencyKey), goal);
         return options.wait ? box.waitFor(options.timeoutOr(Sandboxes.DEFAULT_WAIT)) : box;
     }
 
@@ -111,10 +141,11 @@ public final class Sandbox implements AutoCloseable {
 
     /**
      * Start a stopped sandbox from its files. Takes {@code stopAfterSeconds},
-     * and {@code discardMemory} to start a paused one from its files too.
+     * {@code idleTimeoutSeconds}, {@code queueTimeoutSeconds}, and
+     * {@code discardMemory} to start a paused one from its files too.
      */
     public Sandbox start(SandboxOptions options) {
-        return change("start", "running", options, "stop_after_seconds", "discard_memory");
+        return change(Contract::startRequest, Contract.START_FIELDS, "running", options);
     }
 
     /** Stop the sandbox and keep its files. Its programs end, and so does the charge. */
@@ -124,7 +155,7 @@ public final class Sandbox implements AutoCloseable {
 
     /** Stop the sandbox and keep its files. */
     public Sandbox stop(SandboxOptions options) {
-        return change("stop", "stopped", options);
+        return change(Contract::stopRequest, Contract.STOP_FIELDS, "stopped", options);
     }
 
     /**
@@ -137,7 +168,7 @@ public final class Sandbox implements AutoCloseable {
 
     /** Keep the sandbox's memory, programs and files, and end the charge. */
     public Sandbox pause(SandboxOptions options) {
-        return change("pause", "paused", options);
+        return change(Contract::pauseRequest, Contract.PAUSE_FIELDS, "paused", options);
     }
 
     /** Continue a paused sandbox where it left off. */
@@ -145,9 +176,13 @@ public final class Sandbox implements AutoCloseable {
         return resume(new SandboxOptions());
     }
 
-    /** Continue a paused sandbox where it left off. Takes {@code stopAfterSeconds}. */
+    /**
+     * Continue a paused sandbox where it left off. Takes
+     * {@code stopAfterSeconds}, {@code idleTimeoutSeconds} and
+     * {@code queueTimeoutSeconds}.
+     */
     public Sandbox resume(SandboxOptions options) {
-        return change("resume", "running", options, "stop_after_seconds");
+        return change(Contract::resumeRequest, Contract.RESUME_FIELDS, "running", options);
     }
 
     /**
@@ -158,10 +193,7 @@ public final class Sandbox implements AutoCloseable {
      * off.
      */
     public Sandbox update(SandboxOptions options) {
-        var call = new Heaven.Call("PATCH", path(""));
-        call.body = options.only("idle_timeout_seconds", "stop_after_seconds");
-        if (options.idempotencyKey != null) call.key(options.idempotencyKey);
-        return new Sandbox(api, Fields.map(api.client.send(call)), null);
+        return new Sandbox(api, api.client.send(Contract.updateRequest(id(), options.only(Contract.UPDATE_FIELDS)), options.idempotencyKey), null);
     }
 
     /**
@@ -174,19 +206,33 @@ public final class Sandbox implements AutoCloseable {
 
     /**
      * Start a new sandbox from the files of this stopped one. Takes
-     * {@code name} and {@code stopAfterSeconds}. Like
-     * {@link Sandboxes#create(SandboxOptions)}, it leaves nothing behind when
-     * it fails.
+     * {@code name}, {@code stopAfterSeconds}, {@code idleTimeoutSeconds},
+     * {@code queueTimeoutSeconds}, {@code labels} and {@code copyLabels}. It
+     * keeps this one's idle timeout unless you set another. It has no labels
+     * unless you give it some or copy this one's:
+     *
+     * <pre>{@code
+     * var copy = stopped.fork(new SandboxOptions().copyLabels(true).labels(Map.of("stage", "review", "team", "")));
+     * }</pre>
+     *
+     * <p>When it fails, it deletes the new sandbox in the same cases as
+     * {@link Sandboxes#create(SandboxOptions)}, and never this one.
      */
     public Sandbox fork(SandboxOptions options) {
-        var fields = options.only("name", "stop_after_seconds");
+        var fields = options.only(Contract.FORK_FIELDS);
         fields.put("source_run", run());
-        return api.begin(path("/fork"), fields, options);
+        return api.begin(Contract.forkRequest(id(), fields), options);
     }
 
     /** Cancel this start while it is queued. A sandbox with a save keeps it. */
     public Sandbox cancel() {
-        return new Sandbox(api, api.post(Sandboxes.runPath(run()) + "/cancel", Map.of(), null), null);
+        return cancel(new SandboxOptions());
+    }
+
+    /** Cancel this start while it is queued. Takes only {@code idempotencyKey}. */
+    public Sandbox cancel(SandboxOptions options) {
+        options.only();
+        return new Sandbox(api, api.client.send(Contract.cancelRequest(run()), options.idempotencyKey), null);
     }
 
     /** Delete the sandbox with its files, memory and command output. This cannot be undone. */
@@ -198,10 +244,9 @@ public final class Sandbox implements AutoCloseable {
     public Sandbox delete(SandboxOptions options) {
         options.only();
         var wait = api.new Wait(options.timeoutOr(Sandboxes.DEFAULT_WAIT), null);
-        var call = new Heaven.Call("DELETE", path(""));
-        if (options.idempotencyKey != null) call.key(options.idempotencyKey);
-        if (options.wait) call.hold = wait.begin();
-        if (call.hold > 0) call.query = Map.of("wait_seconds", call.hold);
+        int hold = options.wait ? wait.begin() : 0;
+        var call = new Heaven.Call(Contract.deleteRequest(id(), Sandboxes.held(hold))).key(options.idempotencyKey);
+        call.hold = hold;
         var box = new Sandbox(api, Fields.map(api.client.send(call)), "deleted");
         return options.wait ? box.follow(wait) : box;
     }
@@ -238,12 +283,7 @@ public final class Sandbox implements AutoCloseable {
         var wait = api.new Wait(options.timeoutOr(Sandboxes.DEFAULT_WAIT), null);
         var source = follow(wait);
         wait.late = () -> new SandboxTimeoutException(source, null);
-        var body = new LinkedHashMap<String, Object>();
-        body.put("snapshot", name);
-        body.put("source_run", source.run());
-        var call = new Heaven.Call("POST", path("/snapshots"));
-        if (options.idempotencyKey != null) call.key(options.idempotencyKey);
-        call.body = body;
+        var call = new Heaven.Call(Contract.snapshotRequest(id(), name, Fields.of("source_run", source.run()))).key(options.idempotencyKey);
         call.wait = wait;
         while (true) {
             try {
@@ -251,7 +291,7 @@ public final class Sandbox implements AutoCloseable {
             } catch (HeavenException e) {
                 if (!e.code().equals("snapshot_uploading")) throw e;
                 Integer asked = e.retryAfterSeconds();
-                api.client.pause(wait.atMost(Duration.ofSeconds(asked == null ? 1 : asked)), call.key);
+                api.client.pause(call, Duration.ofSeconds(asked == null ? 1 : asked));
             }
         }
     }
@@ -265,59 +305,195 @@ public final class Sandbox implements AutoCloseable {
     }
 
     /**
-     * Run a shell command as root. {@code timeout} only ends the wait. With
-     * {@code wait(false)} this returns as soon as the command has started. The
-     * idempotency key becomes the ID of the command.
+     * Run a shell command as root.
+     *
+     * <pre>{@code
+     * var job = box.exec("mvn -q verify", new SandboxOptions()
+     *         .cwd("/work/app").env(Map.of("CI", "1")).onStdout(System.out::print));
+     * }</pre>
+     *
+     * <p>Takes {@code cwd}, {@code env}, {@code stdin}, {@code stdinOpen},
+     * {@code stdinTimeoutSeconds}, {@code executionTimeoutSeconds},
+     * {@code onStdout} and {@code onStderr}. The command has no time limit
+     * unless you set {@code executionTimeoutSeconds}: {@code timeout} only
+     * ends the wait, and {@link SandboxJob#cancel()} ends the command. A lost
+     * connection does not stop it or run it twice, and the wait goes on for
+     * up to 5 minutes. The result has all the output that Heaven keeps, up to
+     * 8 MiB. With {@code wait(false)} this returns as soon as the command has
+     * started. The idempotency key becomes the ID of the command. When it is
+     * not known whether the command started, the exception's
+     * {@link HeavenException#outcomeUnknown()} is true and its {@code job()}
+     * is that ID. The same call with that key starts it or finds it, and never
+     * runs it twice.
+     *
+     * <p>A command that Heaven ended at its {@code executionTimeoutSeconds} is
+     * returned with the state {@code cancelled}, the reason
+     * {@code execution_timeout} and its exit code, which can be 0. So check
+     * that the state is {@code finished} as well.
+     *
+     * <p>To send input while the command runs, use {@code stdinOpen(true)}
+     * with {@code wait(false)}, and no {@code stdin}. A sandbox that runs
+     * since before Heaven had this refuses it with {@code sandbox_outdated},
+     * and an older Heaven with {@code invalid_request} and the field
+     * {@code stdin_open}. Nothing runs then:
+     *
+     * <pre>{@code
+     * var job = box.exec("sort", new SandboxOptions().stdinOpen(true).wait(false));
+     * job.writeStdin("pear\napple\n");
+     * job.closeStdin();
+     * System.out.print(job.waitFor().stdout());
+     * }</pre>
      */
     public SandboxJob exec(String command, SandboxOptions options) {
-        options.only();
+        var fields = options.fields(Contract.EXEC_FIELDS);
+        boolean open = fields.containsKey("stdin_open");
+        if (open && options.wait) {
+            throw new IllegalArgumentException("stdinOpen needs wait(false). exec then returns the command, and its writeStdin() sends the input.");
+        }
+        if (open && fields.containsKey("stdin")) {
+            throw new IllegalArgumentException("Set either stdin, which is all of the input, or stdinOpen(true). With stdinOpen, send the first part with writeStdin().");
+        }
+        if (!open && fields.containsKey("stdin_timeout_seconds")) {
+            throw new IllegalArgumentException("stdinTimeoutSeconds needs stdinOpen(true).");
+        }
+        boolean live = options.live();
         var wait = api.new Wait(options.timeout, null);
-        var call = new Heaven.Call("POST", path("/exec"));
-        if (options.idempotencyKey != null) call.key(Sandboxes.segment(options.idempotencyKey));
-        var body = new LinkedHashMap<String, Object>();
-        body.put("command", Objects.requireNonNull(command, "command"));
-        if (options.wait) call.hold = wait.begin();
-        if (call.hold > 0) body.put("wait_seconds", call.hold);
-        call.body = body;
-        var job = new SandboxJob(this, Fields.map(api.client.send(call)));
-        return options.wait ? job.follow(wait) : job;
+        int hold = options.wait && !live ? Math.min(FIRST, wait.begin()) : 0;
+        fields.putAll(Sandboxes.held(hold));
+        var call = new Heaven.Call(Contract.execRequest(id(), Objects.requireNonNull(command, "command"), fields));
+        // It becomes the ID of the command.
+        if (options.idempotencyKey != null) call.key(Contract.id(options.idempotencyKey));
+        call.hold = hold;
+        // A key of the caller's can find a command that has more input already.
+        var stdin = new Stdin(options.idempotencyKey == null);
+        Map<String, Object> answer;
+        try {
+            answer = Fields.map(api.client.send(call));
+            if (Fields.str(answer, "job") == null || Fields.str(answer, "state") == null) throw call.lacks("which command it started");
+        } catch (HeavenException e) {
+            if (e.outcomeUnknown()) e.about(null, call.key);
+            throw e;
+        }
+        var job = new SandboxJob(new SandboxJob.Home(this), answer, stdin);
+        if (!options.wait) return job;
+        if (!live) return job.finish(wait);
+        return new Follow(job, null, wait).collect(options.onStdout, options.onStderr).checked();
+    }
+
+    /**
+     * Run a program with exactly these arguments and wait until it ends. See
+     * {@link #execArgv(List, SandboxOptions)}.
+     */
+    public SandboxJob execArgv(List<String> argv) {
+        return execArgv(argv, new SandboxOptions());
+    }
+
+    /**
+     * Run a program with exactly these arguments, as root. Spaces, quotes,
+     * {@code $}, {@code *} and empty text have no special meaning, so this is
+     * the way to pass on text that you did not write:
+     *
+     * <pre>{@code
+     * box.execArgv(List.of("grep", "-r", "--", pattern, "/work"));
+     * }</pre>
+     *
+     * <p>The first one is the program, found as bash finds a command. This
+     * takes the options of {@link #exec(String, SandboxOptions)} and waits in
+     * the same way.
+     */
+    public SandboxJob execArgv(List<String> argv, SandboxOptions options) {
+        return exec(quoted(argv), options);
+    }
+
+    /** One bash command of literal words. */
+    static String quoted(List<String> argv) {
+        if (argv.isEmpty()) throw new IllegalArgumentException("Give execArgv a program to run. Nothing was sent.");
+        for (String arg : argv) {
+            if (arg == null || arg.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("An argument cannot be null or have a NUL character in it. Nothing was sent.");
+            }
+        }
+        return argv.stream().map(arg -> "'" + arg.replace("'", "'\\''") + "'").collect(Collectors.joining(" "));
     }
 
     /** Read a command by its ID. This never runs it again. */
     public SandboxJob result(String job) {
-        return readJob(jobPath(job), Map.of(), job);
+        return readJob(Contract.resultRequest(id(), job, Map.of()), job, null);
     }
 
     /**
      * Read only what a command printed after {@code after}, which is the
-     * {@link SandboxJob#next()} of an earlier read. Null reads from the start.
+     * {@link SandboxJob#next()} of an earlier read. Null or "" reads from the
+     * start.
      */
     public SandboxJob logs(String job, String after) {
-        return readJob(jobPath(job) + "/logs", after == null ? Map.of() : Map.of("after", after), job);
+        return readJob(Contract.logsRequest(id(), job, Fields.of("after", "".equals(after) ? null : after)), job, null);
     }
 
-    private SandboxJob readJob(String path, Map<String, Object> query, String job) {
-        try {
-            return new SandboxJob(this, api.client.request("GET", path, query, null));
-        } catch (HeavenException e) {
-            e.about(null, job);
-            throw e;
-        }
+    /** Read a command whose output the caller has up to {@code after}. */
+    SandboxJob readJob(Contract.Request request, String job, String after) {
+        return new SandboxJob(new SandboxJob.Home(this), api.readJob(request, job), new Stdin(false), after);
     }
 
-    /** Read a file of up to 1 MiB. */
+    /** List the sandbox's commands, and find one again. */
+    public SandboxJobs jobs() {
+        return new SandboxJobs(this);
+    }
+
+    /** Read, write, copy, list, search and change the sandbox's files and folders. */
+    public SandboxFs fs() {
+        return new SandboxFs(this);
+    }
+
+    /**
+     * Copy a file or a whole folder into the sandbox, of any size.
+     * {@code remote} is its new path, and a relative one starts in
+     * {@code /work}. Links and permissions are kept. Files of the same name
+     * are replaced and others stay. Nothing changes until all of it has
+     * arrived. Interrupting the thread stops the copy. An error of this
+     * computer's is an {@link java.io.UncheckedIOException}.
+     *
+     * <p>When the last answer is lost, the files may be in place although this
+     * throws. {@link HeavenException#outcomeUnknown()} is true then. Look at
+     * them in the sandbox, or copy them again.
+     */
+    public SandboxCopy upload(Path local, String remote) {
+        return FolderCopy.upload(api.client, id(), local, remote);
+    }
+
+    /**
+     * Copy a file or a whole folder out of the sandbox, of any size.
+     * {@code local} is its new path. Links and permissions are kept, and
+     * nothing is ever written outside {@code local}, whatever the sandbox
+     * sends. Files of the same name are replaced and others stay. Nothing
+     * changes until all of it has arrived and been checked. Interrupting the
+     * thread before then stops the copy.
+     */
+    public SandboxCopy download(String remote, Path local) {
+        return FolderCopy.download(api.client, id(), remote, local);
+    }
+
+    /** Read a file of up to 1 MiB. {@link SandboxFs#read} reads larger ones too. */
     public byte[] readFile(String path) {
-        var call = new Heaven.Call("GET", path("/files"));
-        call.query = Map.of("path", path);
-        return (byte[]) api.client.send(call);
+        return (byte[]) api.client.send(new Heaven.Call(Contract.downloadRequest(id(), path)));
     }
 
-    /** Write a file of up to 1 MiB and return its size in bytes. */
+    /** Write a file of up to 1 MiB and return its size in bytes. {@link SandboxFs#write} writes larger ones too. */
     public long writeFile(String path, byte[] bytes) {
-        var call = new Heaven.Call("POST", path("/files"));
-        call.query = Map.of("path", path);
-        call.content = bytes;
-        return Fields.longOrNull(Fields.map(api.client.send(call)), "bytes");
+        return writeFile(path, bytes, new SandboxOptions());
+    }
+
+    /**
+     * Write a file of up to 1 MiB and return its size in bytes. Takes only
+     * {@code idempotencyKey}. Send a repeat with the same path and bytes.
+     */
+    public long writeFile(String path, byte[] bytes, SandboxOptions options) {
+        options.only();
+        // A copy, so that every try sends the same bytes with the key.
+        var call = new Heaven.Call(Contract.uploadRequest(id(), path, bytes == null ? null : bytes.clone())).key(options.idempotencyKey);
+        Long written = Fields.longOrNull(Fields.map(api.client.send(call)), "bytes");
+        if (written == null) throw call.lacks("how much was written");
+        return written;
     }
 
     /**
@@ -325,23 +501,26 @@ public final class Sandbox implements AutoCloseable {
      * start step returned to every later step. A chunk has up to 512 KiB.
      * Commit with the SHA-256 digest of the whole file. {@code run} and
      * {@code data} can be null.
+     *
+     * <p>A step takes no idempotency key: its ID, offset and run say what it
+     * is. When {@link HeavenException#outcomeUnknown()} is true, send the same
+     * step again. If a repeated commit is refused, look at the file: it may be
+     * in place already.
      */
     public Map<String, Object> transfer(Map<String, Object> step, String run, byte[] data) {
-        var body = new LinkedHashMap<String, Object>();
-        body.put("transfer", step);
-        if (run != null) body.put("run", run);
-        if (data != null) {
-            if (data.length > MAX_CHUNK) throw new IllegalArgumentException("A chunk has up to 512 KiB.");
-            body.put("data", Base64.getEncoder().encodeToString(data));
-        }
-        var result = new LinkedHashMap<>(api.post(path("/transfer"), body, null));
+        if (data != null && data.length > MAX_CHUNK) throw new IllegalArgumentException("A chunk has up to 512 KiB.");
+        var call = new Heaven.Call(Contract.transferRequest(id(), step, Fields.of("run", run, "data", data)));
+        call.changes = !"download".equals(step.get("direction"));
+        call.repeat = "This step may or may not have been done. Send the same step again, with the same id, offset and run. "
+                + "If a repeated commit is refused, look at the file.";
+        var result = new LinkedHashMap<>(Fields.map(api.client.send(call)));
         if (result.get("data") instanceof String raw) result.put("data", Base64.getDecoder().decode(raw));
         return result;
     }
 
     /** Read the size and time of the sandbox's save. */
     public Map<String, Object> storage() {
-        return api.read(path("/storage"));
+        return api.read(Contract.storageRequest(id()));
     }
 
     /** Get a web address for a port that only people in the project can open. */
@@ -356,16 +535,19 @@ public final class Sandbox implements AutoCloseable {
      * for a program that sends the header Heaven-Api-Key.
      */
     public Map<String, Object> preview(int port, String visibility, Integer expiresInSeconds) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("port", port);
-        body.put("visibility", visibility);
-        if (expiresInSeconds != null) body.put("expires_in_seconds", expiresInSeconds);
-        return withOrigin(api.post(path("/previews"), body, null));
+        return preview(port, visibility, expiresInSeconds, new SandboxOptions());
+    }
+
+    /** Get a web address for a port. Takes only {@code idempotencyKey}. */
+    public Map<String, Object> preview(int port, String visibility, Integer expiresInSeconds, SandboxOptions options) {
+        options.only();
+        var fields = Fields.of("visibility", visibility, "expires_in_seconds", expiresInSeconds);
+        return withOrigin(api.client.send(Contract.previewRequest(id(), port, fields), options.idempotencyKey));
     }
 
     /** List the sandbox's web previews. */
     public List<Map<String, Object>> previews() {
-        return Fields.list(api.read(path("/previews")), "previews").stream().map(Fields::map).map(Sandbox::withOrigin).toList();
+        return Fields.rows(api.read(Contract.previewsRequest(id())), "previews").stream().map(Sandbox::withOrigin).toList();
     }
 
     /** Cut the app's own address out of {@code url} if the answer lacks it. */
@@ -385,8 +567,15 @@ public final class Sandbox implements AutoCloseable {
 
     /** Close a web preview, if {@code revision} is still its current one. */
     public boolean withdraw(String name, long revision) {
-        return Boolean.TRUE.equals(api.post(path("/previews/withdraw"), Map.of("name", name, "revision", revision), null)
-                .get("withdrawn"));
+        return withdraw(name, revision, new SandboxOptions());
+    }
+
+    /** Close a web preview, if {@code revision} is still its current one. Takes only {@code idempotencyKey}. */
+    public boolean withdraw(String name, long revision, SandboxOptions options) {
+        options.only();
+        var call = new Heaven.Call(Contract.withdrawRequest(id(), name, revision)).key(options.idempotencyKey);
+        if (!(Fields.map(api.client.send(call)).get("withdrawn") instanceof Boolean closed)) throw call.lacks("whether the preview was closed");
+        return closed;
     }
 
     @Override
