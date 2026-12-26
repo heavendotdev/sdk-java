@@ -15,7 +15,7 @@ import java.util.function.Consumer;
  * {@link #idleTimeoutSeconds(long)} and {@link #queueTimeoutSeconds(long)},
  * {@code start} takes {@link #discardMemory(boolean)}, {@code fork} takes
  * {@link #name(String)}, {@link #labels(Map)} and {@link #copyLabels(boolean)}, {@code update} takes
- * {@code stopAfterSeconds} and {@code idleTimeoutSeconds}, {@code exec} and
+ * {@code stopAfterSeconds}, {@code idleTimeoutSeconds} and {@code labels}, {@code exec} and
  * {@code execArgv} take {@link #cwd(String)}, {@link #env(Map)},
  * {@link #stdin(String)}, {@link #stdinOpen(boolean)},
  * {@link #stdinTimeoutSeconds(long)}, {@link #executionTimeoutSeconds(long)},
@@ -79,7 +79,8 @@ public final class SandboxOptions {
      * labels, and an empty map gives it none. Without this, a fork has no
      * labels, as before. With {@link #copyLabels(boolean)}, they change the
      * original's instead: a value sets that label and {@code ""} leaves it
-     * out. Its original's labels never change.
+     * out. Its original's labels never change. For an update, they change the
+     * sandbox's in the same way.
      */
     public SandboxOptions labels(Map<String, String> labels) { return set("labels", Map.copyOf(labels)); }
 

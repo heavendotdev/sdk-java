@@ -76,7 +76,7 @@ class CompatibilityTest {
             var box = fake.client().sandboxes().get("s");
             var e = assertThrows(HeavenException.class, () -> box.resume(new SandboxOptions().queueTimeoutSeconds(60).idempotencyKey(key)));
             assertEquals(List.of("unavailable", 503, key), List.of(e.code(), e.status(), e.idempotencyKey()));
-            assertEquals(4, fake.seen.stream().filter(r -> r.method().equals("POST")).count());
+            assertEquals(6, fake.seen.stream().filter(r -> r.method().equals("POST")).count());
             assertTrue(fake.seen.stream().noneMatch(r -> r.method().equals("DELETE")));
         }
     }

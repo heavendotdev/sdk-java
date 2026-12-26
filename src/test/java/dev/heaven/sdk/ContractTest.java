@@ -466,7 +466,7 @@ class ContractTest {
                         problem.get("retry_after_seconds")),
                         Arrays.asList(e.code(), e.getMessage(), e.status(), e.idempotencyKey(), e.field(), e.permission(), e.state(), e.run(), e.limit(), e.missingMicros(),
                                 e.retryAfterSeconds()), name);
-                assertEquals(Boolean.TRUE.equals(refusal.get("again")) ? 4 : 1, fake.seen.size(), name);
+                assertEquals(Boolean.TRUE.equals(refusal.get("again")) ? 6 : 1, fake.seen.size(), name);
                 assertEquals(e.status() == 503 || name.equals("outcome_unknown") || Boolean.TRUE.equals(problem.get("outcome_unknown")), e.outcomeUnknown(), name);
                 assertTrue(fake.seen.stream().allMatch(r -> "mine".equals(r.key()) && Map.of("name", "web").equals(r.json())), name);
                 assertEquals(refusal.get("known"), Contract.PROBLEM_CODES.containsKey(e.code()), name);

@@ -186,11 +186,12 @@ public final class Sandbox implements AutoCloseable {
     }
 
     /**
-     * Change when this sandbox pauses or stops by itself, at any time. Takes
-     * {@code idleTimeoutSeconds}, which stays with the sandbox, and
-     * {@code stopAfterSeconds}, which counts from the start of the run and
-     * holds for that run. What you leave out stays as it is. 0 turns that one
-     * off.
+     * Change this sandbox's labels, or when it pauses or stops by itself, at
+     * any time. Takes {@code idleTimeoutSeconds}, which stays with the sandbox,
+     * and {@code stopAfterSeconds}, which counts from the start of the run and
+     * holds for that run. 0 turns that one off. It also takes {@code labels}: a
+     * value sets that label and {@code ""} removes it. What you leave out stays
+     * as it is.
      */
     public Sandbox update(SandboxOptions options) {
         return new Sandbox(api, api.client.send(Contract.updateRequest(id(), options.only(Contract.UPDATE_FIELDS)), options.idempotencyKey), null);

@@ -63,12 +63,12 @@ class OutcomeTest {
 
     @Test
     void aChangeThatMayHaveBeenMadeSaysSoWithTheLastCode() {
-        check(true, "unavailable", 503, 4, AWAY);
+        check(true, "unavailable", 503, 6, AWAY);
         check(true, "unavailable", 503, 1, refusal(503, "unavailable"));
-        check(true, "no_answer", null, 4, DROP);
-        check(true, "no_answer", 200, 4, GARBLED);
+        check(true, "no_answer", null, 6, DROP);
+        check(true, "no_answer", 200, 6, GARBLED);
         // One lost try is enough, whatever Heaven says to a later one.
-        check(true, "too_many_requests", 429, 4, DROP, BUSY);
+        check(true, "too_many_requests", 429, 6, DROP, BUSY);
         check(true, "too_many_starts", 429, 2, DROP, refusal(429, "too_many_starts"));
         check(true, "wrong_state", 409, 2, DROP, REFUSED);
         check(true, "wrong_state", 409, 3, AWAY, BUSY, REFUSED);
@@ -81,7 +81,7 @@ class OutcomeTest {
     void heavenCanSayThatAnEarlierTryWentOut() {
         check(true, "wrong_state", 409, 1, REFUSED_AFTER);
         check(true, "permission_missing", 403, 1, refusal(403, "permission_missing", "outcome_unknown", true));
-        check(true, "too_many_requests", 429, 4, refusal(429, "too_many_requests", "retry_after_seconds", 1, "outcome_unknown", true));
+        check(true, "too_many_requests", 429, 6, refusal(429, "too_many_requests", "retry_after_seconds", 1, "outcome_unknown", true));
         // A later refusal does not take it back.
         check(true, "wrong_state", 409, 2, refusal(429, "too_many_requests", "retry_after_seconds", 1, "outcome_unknown", true), REFUSED);
         // Only true says so. The rest is what it was.
@@ -124,7 +124,7 @@ class OutcomeTest {
     @Test
     void aPlainRefusalLeavesNothingOpen() {
         check(false, "wrong_state", 409, 1, REFUSED);
-        check(false, "too_many_requests", 429, 4, BUSY);
+        check(false, "too_many_requests", 429, 6, BUSY);
         check(false, "permission_missing", 403, 2, BUSY, refusal(403, "permission_missing"));
     }
 

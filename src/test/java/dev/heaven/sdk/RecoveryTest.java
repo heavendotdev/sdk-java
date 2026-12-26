@@ -113,7 +113,7 @@ class RecoveryTest {
         try (var fake = new FakeHeaven()) {
             fake.fallback(r -> away(fake, 1e9, null));
             assertEquals("no_answer", assertThrows(HeavenException.class, () -> fake.client().sandboxes().get("s")).code());
-            assertEquals(4, fake.seen.size());
+            assertEquals(6, fake.seen.size());
         }
     }
 

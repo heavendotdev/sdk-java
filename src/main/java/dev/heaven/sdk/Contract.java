@@ -76,6 +76,19 @@ final class Contract {
             Map.entry("too_many_starts", 429),
             Map.entry("too_many_sandboxes", 429),
             Map.entry("unavailable", 503));
+    /** The variables that coding agents set for the programs they run, and the agents' names. */
+    static final List<Map.Entry<String, String>> AGENTS = List.of(
+            Map.entry("CLAUDECODE", "claude-code"),
+            Map.entry("CODEX_THREAD_ID", "codex"),
+            Map.entry("CODEX_SESSION_ID", "codex"),
+            Map.entry("CODEX_SANDBOX", "codex"),
+            Map.entry("CURSOR_AGENT", "cursor"),
+            Map.entry("GEMINI_CLI", "gemini-cli"),
+            Map.entry("COPILOT_AGENT_SESSION_ID", "copilot"),
+            Map.entry("OPENCODE", "opencode"),
+            Map.entry("OPENCODE_SESSION_ID", "opencode"),
+            Map.entry("CLINE_ACTIVE", "cline"),
+            Map.entry("GOOSE_TERMINAL", "goose"));
 
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
@@ -302,7 +315,7 @@ final class Contract {
     }
 
     /** What {@link #updateRequest} takes in {@code fields}. */
-    static final String[] UPDATE_FIELDS = {"idle_timeout_seconds", "stop_after_seconds"};
+    static final String[] UPDATE_FIELDS = {"idle_timeout_seconds", "labels", "stop_after_seconds"};
 
     /** PATCH /v2/sandboxes/{sandbox} */
     static Request updateRequest(String sandbox, Map<String, ?> fields) {

@@ -16,7 +16,7 @@ class HeavenTest {
     private record Trouble(String name, Reply reply, int asked) {}
 
     @Test
-    void passingTroubleIsSentAgainThreeTimesWithTheSameKey() {
+    void passingTroubleIsSentAgainFiveTimesWithTheSameKey() {
         for (var t : List.of(
                 new Trouble("a busy sandbox", refusal(409, "sandbox_busy", "retry_after_seconds", 1), 1),
                 new Trouble("a restart", refusal(503, "unavailable", "retry_after_seconds", 2), 2),
@@ -24,13 +24,13 @@ class HeavenTest {
                 new Trouble("a proxy without Heaven", raw(502, "<html>Bad gateway</html>", "text/html"), 0),
                 new Trouble("a lost connection", DROP, 0),
                 new Trouble("an answer that was cut short", cutShort("{\"sandbox\":\"s\""), 0))) {
-            try (var fake = new FakeHeaven(t.reply, t.reply, t.reply).fallback(r -> sandbox("running"))) {
+            try (var fake = new FakeHeaven(t.reply, t.reply, t.reply, t.reply, t.reply).fallback(r -> sandbox("running"))) {
                 assertEquals("running", fake.client().sandboxes().create(new SandboxOptions().name("web")).state(), t.name);
-                assertEquals(4, fake.seen.size(), t.name);
+                assertEquals(6, fake.seen.size(), t.name);
                 assertEquals(1, fake.seen.stream().map(Seen::key).distinct().count(), t.name);
                 assertEquals(List.of(Map.of("name", "web")), fake.seen.stream().map(Seen::json).distinct().toList(), t.name);
-                for (int i = 0; i < 3; i++) {
-                    double step = 0.5 * (1 << i);
+                for (int i = 0; i < 5; i++) {
+                    double step = Math.min(0.5 * (1 << i), 5);
                     double waited = fake.seen.get(i + 1).at() - fake.seen.get(i).at() - t.asked;
                     assertTrue(waited >= step / 2 - 0.002 && waited <= step * 1.5 + 0.002, t.name + " waited " + waited);
                 }
@@ -39,7 +39,7 @@ class HeavenTest {
                 var api = fake.client().sandboxes();
                 var e = assertThrows(HeavenException.class, () -> api.create(new SandboxOptions().idempotencyKey("mine")), t.name);
                 assertEquals("mine", e.idempotencyKey(), t.name);
-                assertEquals(4, fake.seen.size(), t.name);
+                assertEquals(6, fake.seen.size(), t.name);
             }
         }
     }

@@ -42,7 +42,7 @@ import java.util.zip.GZIPInputStream;
  * to a project key. The end of the {@code try} block deletes the sandbox.
  *
  * <p>When Heaven is busy or restarting, or when the connection is lost, a
- * request is sent again up to three times. Every change carries an idempotency
+ * request is sent again up to five times. Every change carries an idempotency
  * key, so it is never done twice. Waits, streams and copies that have begun go
  * on for up to 5 minutes without an answer, within the time you gave them.
  *
@@ -52,7 +52,7 @@ import java.util.zip.GZIPInputStream;
  */
 public final class Heaven {
     /** This SDK's version, sent in {@code User-Agent}. */
-    public static final String VERSION = "0.11.0";
+    public static final String VERSION = "0.11.1";
 
     /** The deployment used when neither a domain nor HEAVEN_DOMAIN is given. */
     public static final String DEFAULT_DOMAIN = "heaven.dev";
@@ -70,6 +70,8 @@ public final class Heaven {
 
     private final String apiKey;
     private final String loginProject;
+    private final String userAgent;
+    private final boolean untracked;
     private final URI origin;
     private final Duration requestTimeout;
     private final Duration fileTimeout;
@@ -97,13 +99,18 @@ public final class Heaven {
         } else {
             loginProject = null;
         }
+        // A key read from a file often ends in a newline.
+        if (key != null) key = key.strip();
         if (key == null || key.isEmpty()) {
             throw new IllegalArgumentException("Set HEAVEN_API_KEY or pass apiKey().");
         }
         if (key.chars().anyMatch(c -> c < 0x21 || c > 0x7e)) {
-            throw new IllegalArgumentException("The credential holds a character a header cannot carry.");
+            throw new IllegalArgumentException("The project key has a space or another character that keys do not have. Copy the key again.");
         }
         this.apiKey = key;
+        String choice = env.getOrDefault("DO_NOT_TRACK", "");
+        this.untracked = !choice.isEmpty() && !choice.equals("0");
+        this.userAgent = "heaven-java/" + VERSION + (untracked ? "" : " (" + system(env) + ")");
         if (base == null) {
             String domain = b.domain != null ? b.domain : env.get("HEAVEN_DOMAIN");
             base = "https://" + (domain == null || domain.isEmpty() ? DEFAULT_DOMAIN : domain);
@@ -118,6 +125,15 @@ public final class Heaven {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .version("https".equals(origin.getScheme()) ? HttpClient.Version.HTTP_2 : HttpClient.Version.HTTP_1_1)
                 .build();
+    }
+
+    /** What requests say of where they come from: system, Java and coding agent. */
+    private static String system(Map<String, String> env) {
+        String words = System.getProperty("os.name") + "; " + System.getProperty("os.arch") + "; java/" + Runtime.version().feature();
+        for (var agent : Contract.AGENTS) {
+            if (!env.getOrDefault(agent.getKey(), "").isEmpty()) return words + "; " + agent.getValue();
+        }
+        return words;
     }
 
     /** A client from HEAVEN_API_KEY and HEAVEN_DOMAIN. Without a key, sandbox requests use the project saved by hvn auth login. */
@@ -406,7 +422,8 @@ public final class Heaven {
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Accept", "application/json")
                 .header("Accept-Encoding", "gzip")
-                .header("User-Agent", "heaven-java/" + VERSION);
+                .header("User-Agent", userAgent);
+        if (untracked) b.header("DNT", "1");
         if (c.key != null) b.header("Idempotency-Key", c.key);
         HttpRequest.BodyPublisher body = HttpRequest.BodyPublishers.noBody();
         if (c.body != null) {
@@ -528,7 +545,7 @@ public final class Heaven {
         private String baseUrl;
         private Duration connectTimeout = Duration.ofSeconds(10);
         private Duration requestTimeout;
-        private int maxRetries = 3;
+        private int maxRetries = 5; // Together at least 6 seconds, which outlasts a restart of the API.
 
         private Builder() {}
 
@@ -568,7 +585,7 @@ public final class Heaven {
 
         /**
          * How many more times a request is sent when Heaven is busy or
-         * restarting, or when the connection is lost. Default 3. 0 sends each
+         * restarting, or when the connection is lost. Default 5. 0 sends each
          * once. Waits, streams and copies that have begun also go on for up
          * to 5 minutes after the first failed read.
          */

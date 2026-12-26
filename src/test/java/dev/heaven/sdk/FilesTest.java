@@ -239,7 +239,7 @@ class FilesTest {
             var e = assertThrows(HeavenException.class, () -> fs.write("/work/a", bytes(MIB), options().idempotencyKey("mine")));
             assertEquals(List.of("no_answer", true, "mine"), List.of(e.code(), e.outcomeUnknown(), e.idempotencyKey()));
             assertTrue(fake.seen.stream().skip(1).allMatch(r -> r.path().endsWith("/files") && "mine".equals(r.key())), fake.lines().toString());
-            assertEquals(5, fake.seen.size());
+            assertEquals(7, fake.seen.size());
         }
         // The copy arrived, and what became of it is not known.
         Function<Seen, Reply> committing = r -> {

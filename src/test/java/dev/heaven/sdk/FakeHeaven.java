@@ -137,7 +137,7 @@ final class FakeHeaven implements AutoCloseable {
     }
 
     Heaven client() {
-        return client(3);
+        return client(5);
     }
 
     Heaven client(int maxRetries) {
