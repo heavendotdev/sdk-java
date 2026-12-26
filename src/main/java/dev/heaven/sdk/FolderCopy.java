@@ -34,6 +34,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -694,6 +695,9 @@ final class FolderCopy {
          * same folder.
          */
         private final Map<String, Object> known = new HashMap<>();
+        /** The names that were written, by what they have in common, and the names that were left out. */
+        private final Map<String, List<String>> written = new HashMap<>();
+        private final Set<String> left = new HashSet<>();
         long files;
         final List<String> skipped = new ArrayList<>();
 
@@ -715,6 +719,9 @@ final class FolderCopy {
                         root = e.kind() == Tar.Kind.FOLDER ? real : real.getParent();
                         known.put(".", identity("."));
                         if (e.kind() == Tar.Kind.FILE) file(real.getFileName().toString(), e, tar);
+                    } else if (left.contains(parent(name)) || e.kind() != Tar.Kind.LINK && taken(name)
+                            && !(e.kind() == Tar.Kind.FOLDER && isFolder(look(at(name), false, true)))) {
+                        leave(name); // but two folders become one
                     } else if (e.kind() == Tar.Kind.FOLDER) {
                         folder(name);
                         folders.add(e);
@@ -729,7 +736,10 @@ final class FolderCopy {
             }
             try {
                 // Links come last, so nothing in the stream is ever written through one.
-                for (var e : links) link(e.name(), e.target());
+                for (var e : links) {
+                    if (taken(e.name())) leave(e.name());
+                    else link(e.name(), e.target());
+                }
                 // Folders get their own mode and time after everything inside them.
                 Collections.reverse(folders);
                 for (var e : folders) {
@@ -748,6 +758,28 @@ final class FolderCopy {
         private Object identity(String name) throws IOException {
             var found = look(at(name), false, true);
             return found != null && isFolder(found) ? key(found, at(name)) : null;
+        }
+
+        /**
+         * Whether an earlier name of the stream has the place of this one.
+         * macOS and Windows give README and readme one place, and macOS both
+         * ways to write an accent. The disk decides about names that are alike.
+         */
+        private boolean taken(String name) throws IOException {
+            String small = Normalizer.normalize(name, Normalizer.Form.NFD).toLowerCase(Locale.ROOT);
+            String alike = Normalizer.normalize(small.toUpperCase(Locale.ROOT), Normalizer.Form.NFD);
+            var earlier = written.computeIfAbsent(alike, key -> new ArrayList<>());
+            for (String other : earlier) {
+                if (samePlace(at(other), at(name))) return true;
+            }
+            earlier.add(name);
+            return false;
+        }
+
+        /** Write nothing under this name. What is below a folder that is left goes with it and is not named. */
+        private void leave(String name) {
+            if (!left.contains(parent(name))) skipped.add(name);
+            left.add(name);
         }
 
         private void still(String name) throws IOException {
@@ -914,6 +946,16 @@ final class FolderCopy {
     private static Object key(BasicFileAttributes found, Path path) {
         Object key = found.fileKey();
         return key != null ? key : path.toAbsolutePath() + " " + found.creationTime();
+    }
+
+    /** Whether two paths lead to one file, folder or link. A link is not followed. */
+    private static boolean samePlace(Path a, Path b) throws IOException {
+        var one = look(a, false, true);
+        var two = look(b, false, true);
+        if (one == null || two == null) return false;
+        if (one.fileKey() != null) return one.fileKey().equals(two.fileKey());
+        // Windows has no key, but knows the name that was written. Its paths are equal whatever their case, so compare the text.
+        return a.toRealPath(LinkOption.NOFOLLOW_LINKS).toString().equals(b.toRealPath(LinkOption.NOFOLLOW_LINKS).toString());
     }
 
     private static int mode(BasicFileAttributes found) {

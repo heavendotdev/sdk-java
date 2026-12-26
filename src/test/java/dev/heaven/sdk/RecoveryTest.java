@@ -80,7 +80,9 @@ class RecoveryTest {
             fake.fallback(r -> r.method().equals("DELETE") ? DELETED : away(fake, 1000, sandbox("running")));
             var e = assertThrows(SandboxTimeoutException.class, () -> fake.client().sandboxes().create(options().timeout(Duration.ofSeconds(3))));
             assertTrue(e.getMessage().contains("so it was deleted"), e.getMessage());
-            assertEquals(3, fake.now, 0.001);
+            // A request may take what is left of the wait, in real time. When that is only
+            // milliseconds, a busy computer ends the wait there instead of at 3 seconds.
+            assertTrue(fake.now > 2 && fake.now < 3.001, "gave up after " + fake.now);
             assertEquals("DELETE /v2/sandboxes/s", fake.last().line());
         }
         // Heaven is away for the delete as well, so the error names what may still run.

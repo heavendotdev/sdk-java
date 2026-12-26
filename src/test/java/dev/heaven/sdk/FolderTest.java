@@ -222,6 +222,43 @@ class FolderTest {
         }
     }
 
+    /** The cases of contract.json that all SDKs share. The disk under the test says which result is right. */
+    @Test
+    void namesThatMeetOnThisDiskLeaveTheFirstAndNameTheOthers() throws IOException {
+        List<?> cases;
+        try (var in = FolderTest.class.getResourceAsStream("/contract.json")) {
+            cases = (List<?>) Fields.map(Json.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8))).get("folders");
+        }
+        assertFalse(cases.isEmpty());
+        for (Object each : cases) {
+            var c = Fields.map(each);
+            String what = Fields.str(c, "name");
+            Path probe = Files.createTempDirectory(scratch, "probe"), target = Files.createTempDirectory(scratch, "target");
+            var alike = (List<?>) c.get("alike");
+            Files.createFile(probe.resolve((String) alike.get(0)));
+            var want = Fields.map(c, Files.exists(probe.resolve((String) alike.get(1)), LinkOption.NOFOLLOW_LINKS) ? "together" : "apart");
+            for (Object e : (List<?>) c.get("here")) Files.writeString(target.resolve((String) ((List<?>) e).get(0)), (String) ((List<?>) e).get(1));
+            var items = new ArrayList<>(List.of(TOP));
+            for (Object e : (List<?>) c.get("sent")) {
+                String name = (String) ((List<?>) e).get(0), content = (String) ((List<?>) e).get(1);
+                items.add(content.equals("/") ? folder(name) : content.startsWith("-> ") ? link(name, content.substring(3)) : file(name, content));
+            }
+            try (var held = new Holding(stream(items.toArray(Item[]::new)), items.stream().filter(i -> i.type != '5').count())) {
+                var copied = held.box().download("app", target);
+                assertEquals(((Number) want.get("files")).longValue(), copied.files(), what);
+                assertEquals(want.get("skipped"), copied.skipped(), what);
+                assertEquals(List.of(), copied.changed(), what);
+            }
+            var holds = Fields.map(want, "holds");
+            for (var e : holds.entrySet()) {
+                Path path = target.resolve(e.getKey());
+                assertEquals(e.getValue(), Files.isSymbolicLink(path) ? "-> " + Files.readSymbolicLink(path)
+                        : Files.isDirectory(path) ? "/" : Files.readString(path), what + ": " + e.getKey());
+            }
+            assertEquals(holds.size(), tree(target).size(), what);
+        }
+    }
+
     @Test
     void aSingleFileComesBackUnderItsNewName() throws IOException {
         Path source = scratch.resolve("a.txt"), target = scratch.resolve("deeper/b.txt");

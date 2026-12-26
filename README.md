@@ -10,12 +10,12 @@ Use Java 17 or newer. Add this dependency to your POM:
 <dependency>
   <groupId>dev.heaven</groupId>
   <artifactId>heaven-sdk</artifactId>
-  <version>0.11.1</version>
+  <version>0.11.2</version>
 </dependency>
 ```
 
-With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.11.1")`. Without
-either, `heaven-sdk-0.11.1.jar` and Jackson's `jackson-databind`,
+With Gradle, it is `implementation("dev.heaven:heaven-sdk:0.11.2")`. Without
+either, `heaven-sdk-0.11.2.jar` and Jackson's `jackson-databind`,
 `jackson-core` and `jackson-annotations` 2.18.12 are the whole classpath.
 
 ## Sign in
