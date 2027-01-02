@@ -47,6 +47,7 @@ final class Contract {
             Map.entry("not_found", 404),
             Map.entry("path_not_found", 404),
             Map.entry("method_not_allowed", 405),
+            Map.entry("request_incomplete", 408),
             Map.entry("name_taken", 409),
             Map.entry("idempotency_key_reused", 409),
             Map.entry("wrong_state", 409),
@@ -252,10 +253,14 @@ final class Contract {
                 Map.of(), given, null, false, "key");
     }
 
+    /** What {@link #snapshotsRequest} takes in {@code fields}. */
+    static final String[] SNAPSHOTS_FIELDS = {"limit", "cursor"};
+
     /** GET /v2/snapshots */
-    static Request snapshotsRequest() {
+    static Request snapshotsRequest(Map<String, ?> fields) {
+        var given = given(fields, SNAPSHOTS_FIELDS);
         return new Request("snapshots", "GET", "/v2/snapshots",
-                Map.of(), null, null, false, "read");
+                given, null, null, false, "read");
     }
 
     /** DELETE /v2/snapshots/{snapshot} */
@@ -554,6 +559,17 @@ final class Contract {
                 given, null, null, false, "read");
     }
 
+    /** What {@link #feedbackRequest} takes in {@code fields}. */
+    static final String[] FEEDBACK_FIELDS = {"job", "sandbox"};
+
+    /** POST /v2/feedback */
+    static Request feedbackRequest(String message, Map<String, ?> fields) {
+        var given = given(fields, FEEDBACK_FIELDS);
+        put(given, "message", message);
+        return new Request("feedback", "POST", "/v2/feedback",
+                Map.of(), given, null, false, "key");
+    }
+
     record Cost(
             Long perHourMicros,
             Boolean settled,
@@ -676,6 +692,23 @@ final class Contract {
         @Override
         public String toString() {
             return "FSStat";
+        }
+    }
+
+    record FeedbackResult(
+            String createdAt,
+            String feedback) {
+        static FeedbackResult from(Object value) {
+            if (!(value instanceof Map<?, ?> raw)) return null;
+            return new FeedbackResult(
+                    need(raw, "created_at", false, Contract::string),
+                    need(raw, "feedback", false, Contract::string));
+        }
+
+        /** No component, because it can hold a customer's data or a secret. */
+        @Override
+        public String toString() {
+            return "FeedbackResult";
         }
     }
 
@@ -1031,10 +1064,12 @@ final class Contract {
     }
 
     record SnapshotList(
+            String nextCursor,
             List<Snapshot> snapshots) {
         static SnapshotList from(Object value) {
             if (!(value instanceof Map<?, ?> raw)) return null;
             return new SnapshotList(
+                    need(raw, "next_cursor", true, Contract::string),
                     need(raw, "snapshots", false, v -> list(v, Snapshot::from)));
         }
 

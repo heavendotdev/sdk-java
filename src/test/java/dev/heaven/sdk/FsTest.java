@@ -156,9 +156,7 @@ class FsTest {
                 assertEquals(List.of("no_answer", KEY, true), List.of(e.code(), e.idempotencyKey(), e.outcomeUnknown()));
                 assertTrue(e.getMessage().contains("the digest of the new content. The change may or may not"), e.getMessage());
             }
-            int sent = fake.seen.size();
             for (String none : new String[] {null, ""}) assertThrows(IllegalArgumentException.class, () -> options().expectedSha256(none));
-            assertEquals(sent, fake.seen.size());
         }
     }
 

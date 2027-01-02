@@ -32,6 +32,20 @@ class SandboxesTest {
     }
 
     @Test
+    void snapshotsReadsEveryPage() {
+        Map<String, Object> a = Map.of("snapshot", "a", "state", "ready"), b = Map.of("snapshot", "b", "state", "ready");
+        var end = new java.util.HashMap<String, Object>(Map.of("snapshots", List.of(b)));
+        end.put("next_cursor", null);
+        // A Heaven from before pages has no next_cursor.
+        for (var last : List.of(json(200, end), json(200, Map.of("snapshots", List.of(b))))) {
+            try (var fake = new FakeHeaven(json(200, Map.of("snapshots", List.of(a), "next_cursor", "more")), last)) {
+                assertEquals(List.of(a, b), fake.client().sandboxes().snapshots());
+                assertEquals(List.of(Map.of(), Map.of("cursor", List.of("more"))), fake.seen.stream().map(Seen::query).toList());
+            }
+        }
+    }
+
+    @Test
     void createSendsWhatWasSetAndWaitsForItsOwnRun() {
         try (var fake = new FakeHeaven(sandbox("queued", "run", "r1"), sandbox("starting", "run", "r1"), sandbox("running", "run", "r1"))) {
             var box = fake.client().sandboxes().create(options().name("web").size("small").stopAfterSeconds(60).idleTimeoutSeconds(0)

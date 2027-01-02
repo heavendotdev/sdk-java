@@ -371,7 +371,12 @@ public final class Sandboxes {
 
     /** List the project's snapshots. */
     public List<Map<String, Object>> snapshots() {
-        return Fields.rows(read(Contract.snapshotsRequest()), "snapshots");
+        return new SandboxPages<Map<String, Object>>(cursor -> {
+            var fields = new LinkedHashMap<String, Object>();
+            fields.put("cursor", cursor);
+            var answer = read(Contract.snapshotsRequest(fields));
+            return SandboxPages.Page.of(Fields.rows(answer, "snapshots"), answer, "next_cursor");
+        }).stream().toList();
     }
 
     /**

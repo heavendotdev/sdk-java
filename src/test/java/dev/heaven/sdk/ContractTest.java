@@ -30,7 +30,7 @@ class ContractTest {
     /** What a newer Heaven could add to an answer. */
     private static final Map<String, Object> FUTURE = Map.of("from_the_future", Map.of("a", List.of(1)));
     /** Operations without a public method. A new one fails the test until it is here or in {@link #CALLS}. */
-    private static final Set<String> UNUSED = Set.of("templates");
+    private static final Set<String> UNUSED = Set.of("templates", "feedback");
     /** Here the SDK waits with reads of the run, so its own request asks Heaven to hold nothing. */
     private static final Set<String> NOT_HELD = Set.of("status", "create", "stop", "resume");
 
@@ -340,7 +340,7 @@ class ContractTest {
             }
         }
         assertEquals(new TreeSet<>(Fields.rows(FIXTURE, "operations").stream().filter(o -> "key".equals(o.get("idempotency")))
-                .map(o -> Fields.str(o, "operation")).toList()), covered);
+                .map(o -> Fields.str(o, "operation")).filter(o -> !UNUSED.contains(o)).toList()), covered);
     }
 
     /** Whether a result has what Heaven answered, with what this SDK does not know. */

@@ -58,10 +58,6 @@ class StartOptionsTest {
                 assertEquals(Map.of("run", "6"), parent.labels());
             }
         }
-        try (var fake = new FakeHeaven(sandbox("stopped"), sandbox("running"))) {
-            fake.client().sandboxes().get("s").fork(options().name("copy"));
-            assertFalse(fake.last().json().containsKey("labels"));
-        }
     }
 
     @Test

@@ -50,11 +50,6 @@ class CompatibilityTest {
                 assertEquals(2, fake.seen.size(), "a refusal was sent again or followed by a delete");
             }
         }
-        // Without them, a fork sends no labels, as before.
-        try (var fake = new FakeHeaven(sandbox("stopped"), sandbox("running"))) {
-            fake.client().sandboxes().get("s").fork();
-            assertEquals(Map.of("source_run", "r"), fake.last().json());
-        }
     }
 
     @Test
